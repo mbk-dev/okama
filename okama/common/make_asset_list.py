@@ -12,7 +12,7 @@ from okama import macro, asset, settings
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
 from okama.common.helpers import helpers
-from okama.common.error import ShortPeriodLengthError
+from okama.common.error import ShortPeriodLengthError, SymbolNotFoundError
 
 
 class ListMaker(ABC):
@@ -353,11 +353,16 @@ class ListMaker(ABC):
         if asset_currency_name == base_currency_name:
             ror = list_asset.ror
         else:
-            asset_currency = asset.Asset(
-                symbol=f"{asset_currency_name}{base_currency_name}.FX",
-                first_date=list_asset.first_date,
-                last_date=list_asset.last_date,
-            )
+            try:
+                asset_currency = asset.Asset(
+                    symbol=f"{asset_currency_name}{base_currency_name}.FX",
+                    first_date=list_asset.first_date,
+                    last_date=list_asset.last_date,
+                )
+            except SymbolNotFoundError as error:
+                error.asset_symbol = list_asset.symbol
+                error.target_currency = base_currency_name
+                raise
             ror = self._adjust_ror_to_currency(returns=list_asset.ror, asset_currency=asset_currency)
         return ror
 
