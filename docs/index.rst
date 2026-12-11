@@ -207,6 +207,17 @@ Data Access & Search
 :py:data:`okama.namespaces`
     Returns a dictionary of available data namespaces and their descriptions.
 
+.. py:exception:: okama.SymbolNotFoundError
+
+    A subclass of ``requests.HTTPError`` raised when the data API returns HTTP 404 for a symbol metadata lookup.
+
+    - ``symbol`` is the exact symbol requested from the API, for example ``KZTRUB.FX``.
+    - ``asset_symbol`` is the asset whose returns required conversion, for example ``KASE.INDX``.
+    - ``target_currency`` is the currency requested for those returns, for example ``RUB``.
+
+    The last two fields are ``None`` for direct symbol lookups, including explicitly supplied assets.
+    The original HTTP error is available through ``__cause__``.
+
 .. toctree::
     :hidden:
     :caption: Data Access & Search

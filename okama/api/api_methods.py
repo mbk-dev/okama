@@ -3,6 +3,7 @@ import requests
 
 from okama import settings
 from okama.api.request_scope import data_request_scope
+from okama.common.error import SymbolNotFoundError
 
 
 class API:
@@ -58,25 +59,29 @@ class API:
                     f"Failed to connect to {cls.api_url}. The server may be temporarily unavailable."
                 ) from errc
             except requests.exceptions.HTTPError as errh:
-                if r.status_code == 404:
-                    raise requests.exceptions.HTTPError(f"{symbol} is not found in the database.", 404) from errh
-                if r.status_code == 400:
-                    raise requests.exceptions.HTTPError(
-                        f"Bad request for {symbol}: {r.text}",
-                        r.status_code,
-                        request_url,
-                    ) from errh
-                raise requests.exceptions.HTTPError(
-                    f"HTTP error fetching data for {symbol}:",
-                    r.status_code,
-                    r.reason,
-                    r.text,
-                    request_url,
-                ) from errh
+                raise cls._http_error(r, endpoint, symbol, request_url) from errh
             text = r.text
             if endpoint == cls.endpoint_symbol:
                 scope.remember_metadata(key, text)
             return text
+
+    @classmethod
+    def _http_error(
+        cls, response: requests.Response, endpoint: str, symbol: str, request_url: str
+    ) -> requests.HTTPError:
+        status = response.status_code
+        if status == 404:
+            message = f"{symbol} is not found in the database."
+            if endpoint == cls.endpoint_symbol:
+                error = SymbolNotFoundError(message, status, response=response)
+                error.symbol = symbol
+                return error
+            return requests.HTTPError(message, status)
+        if status == 400:
+            return requests.HTTPError(f"Bad request for {symbol}: {response.text}", status, request_url)
+        return requests.HTTPError(
+            f"HTTP error fetching data for {symbol}:", status, response.reason, response.text, request_url
+        )
 
     @classmethod
     def get_ror(
