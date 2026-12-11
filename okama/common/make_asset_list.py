@@ -12,7 +12,7 @@ from okama import macro, asset, settings
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
 from okama.common.helpers import helpers
-from okama.common.error import ShortPeriodLengthError
+from okama.common.error import ShortPeriodLengthError, SymbolNotFoundError
 
 
 class ListMaker(ABC):
@@ -271,6 +271,8 @@ class ListMaker(ABC):
             asset_own_last_date = asset_item.last_date
 
             ror_series = self._make_ror(asset_item, base_currency_ticker)
+            if ror_series.empty:
+                raise ShortPeriodLengthError(f"No monthly returns in {base_currency_ticker} for {asset_item.symbol}.")
             ror_series_list.append(ror_series)
 
             # get asset first and last dates after adjusting to the currency
@@ -351,11 +353,16 @@ class ListMaker(ABC):
         if asset_currency_name == base_currency_name:
             ror = list_asset.ror
         else:
-            asset_currency = asset.Asset(
-                symbol=f"{asset_currency_name}{base_currency_name}.FX",
-                first_date=list_asset.first_date,
-                last_date=list_asset.last_date,
-            )
+            try:
+                asset_currency = asset.Asset(
+                    symbol=f"{asset_currency_name}{base_currency_name}.FX",
+                    first_date=list_asset.first_date,
+                    last_date=list_asset.last_date,
+                )
+            except SymbolNotFoundError as error:
+                error.asset_symbol = list_asset.symbol
+                error.target_currency = base_currency_name
+                raise
             ror = self._adjust_ror_to_currency(returns=list_asset.ror, asset_currency=asset_currency)
         return ror
 
@@ -484,7 +491,7 @@ class ListMaker(ABC):
         if asset.currency != self.currency:
             s = self._adjust_price_to_currency_monthly(s, asset.currency)
         if remove_forecast:
-            s = s[: pd.Period.now(freq="M")]  # Period.now() must be without arguments to be compatible with pandas 2.0
+            s = s[: pd.Period.now("M")]
         # Create time series with zeros to pad the empty spaces in dividends time series
         index = pd.date_range(start=self.first_date, end=self.last_date, freq="MS")  # 'MS' to include the last period
         period = index.to_period("M")
@@ -610,8 +617,10 @@ class ListMaker(ABC):
         monthly.index = monthly.index.to_timestamp(how="start")
         result = pd.Series(dtype=float)
         for date in prices.index.to_timestamp(how="end"):
-            lower = date - pd.DateOffset(months=12)
-            result.at[date] = monthly[lower:date].sum() / prices.loc[:date].iloc[-1]
+            # Preserve nanoseconds while avoiding pandas 2.x DateOffset conversion warnings.
+            submicrosecond = pd.Timedelta(date.nanosecond, unit="ns")
+            lower = date.floor("us") - pd.DateOffset(months=12) + submicrosecond
+            result.loc[date] = monthly[lower:date].sum() / prices.loc[:date].iloc[-1]
         result.index = result.index.to_period("M")
         return result
 

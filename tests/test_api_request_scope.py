@@ -2,6 +2,7 @@
 
 import json
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 import pandas as pd
@@ -62,6 +63,93 @@ def test_asset_constructor_reuses_one_session(transport) -> None:
     assert len(calls) == 2
     assert factory.call_count == 1
     assert close.call_count == 1
+
+
+@pytest.fixture
+def fx_lookup(transport: tuple, monkeypatch: pytest.MonkeyPatch) -> dict[str, int | Exception]:
+    monkeypatch.setattr("okama.api.namespaces.get_assets_namespaces", lambda: ["INDX", "FX"])
+    get = requests.Session.get
+    failures: dict[str, int | Exception] = {}
+
+    def get_with_fx(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        response = get(session, url, **kwargs)
+        if "/api/symbol/" in url:
+            symbol = url.rsplit("/", 1)[-1]
+            failure = failures.get(symbol)
+            if isinstance(failure, Exception):
+                raise failure
+            if failure is not None:
+                response.status_code = failure
+            else:
+                metadata = response.json()
+                metadata["currency"] = "KZT" if symbol in {"KASE.INDX", "KZT.FX"} else "RUB"
+                response._content = json.dumps(metadata).encode()
+        return response
+
+    monkeypatch.setattr(requests.Session, "get", get_with_fx)
+    return failures
+
+
+@pytest.mark.parametrize("constructor", [ok.AssetList, ok.Portfolio, ok.EfficientFrontier])
+def test_missing_exchange_rate_identifies_asset_and_target(
+    fx_lookup: dict[str, int | Exception], constructor: Callable[..., object]
+) -> None:
+    fx_lookup["KZTRUB.FX"] = 404
+
+    with pytest.raises(ok.SymbolNotFoundError) as caught:
+        constructor(["KASE.INDX", "IMOEX.INDX"], ccy="RUB", inflation=False)
+
+    error = caught.value
+    assert error.symbol == "KZTRUB.FX"
+    assert error.asset_symbol == "KASE.INDX"
+    assert error.target_currency == "RUB"
+    assert isinstance(error.__cause__, requests.HTTPError)
+    assert error.__cause__.response.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "load",
+    [ok.Asset, lambda symbol: ok.AssetList([symbol], ccy="RUB", inflation=False)],
+    ids=["asset", "asset-list"],
+)
+def test_explicit_missing_exchange_rate_has_no_conversion_context(
+    fx_lookup: dict[str, int | Exception], load: Callable[[str], object]
+) -> None:
+    fx_lookup["KZTRUB.FX"] = 404
+
+    with pytest.raises(ok.SymbolNotFoundError) as caught:
+        load("KZTRUB.FX")
+
+    error = caught.value
+    assert error.symbol == "KZTRUB.FX"
+    assert error.asset_symbol is None
+    assert error.target_currency is None
+
+
+@pytest.mark.parametrize("failure", [500, requests.ConnectionError("Test connection failure")])
+def test_exchange_rate_transport_failure_is_distinct_from_missing_symbol(
+    fx_lookup: dict[str, int | Exception], failure: int | Exception
+) -> None:
+    fx_lookup["KZTRUB.FX"] = failure
+
+    with pytest.raises(requests.RequestException) as caught:
+        ok.AssetList(["KASE.INDX"], ccy="RUB", inflation=False)
+
+    expected_type = requests.HTTPError if failure == 500 else requests.ConnectionError
+    assert type(caught.value) is expected_type
+
+
+def test_exchange_rate_is_applied_to_asset_returns(fx_lookup: dict[str, int | Exception]) -> None:
+    assets = ok.AssetList(["KASE.INDX"], ccy="RUB", inflation=False)
+
+    assert assets.assets_ror["KASE.INDX"].iloc[0] == pytest.approx(0.002001)
+
+
+def test_native_currency_asset_loads_without_exchange_rate(fx_lookup: dict[str, int | Exception]) -> None:
+    fx_lookup["KZTRUB.FX"] = 404
+    assets = ok.AssetList(["KASE.INDX"], ccy="KZT", inflation=False)
+
+    assert assets.assets_ror["KASE.INDX"].iloc[0] == pytest.approx(0.001)
 
 
 def test_scoped_metadata_is_decoded_fresh_and_expires(transport) -> None:
