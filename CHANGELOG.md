@@ -5,10 +5,16 @@ All notable changes to **okama** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.0.2] - 2026-11-19
+## [4.0.2] - 2026-12-11
 
 This patch makes Efficient Frontier failures easier to diagnose and preserves
 calendar indexes and results across supported pandas versions.
+
+### Added
+
+- `Asset` emits `IncompleteTotalReturnWarning` when the data API marks
+  returns as price-only, including when the payout history is available
+  ([#125](https://github.com/mbk-dev/okama/issues/125)).
 
 ### Fixed
 
@@ -20,6 +26,15 @@ calendar indexes and results across supported pandas versions.
   numerical failures with `FrontierSolverError`. Both frontier branches
   verify the weights and achieved CAGR before accepting a solver result
   ([#155](https://github.com/mbk-dev/okama/issues/155)).
+- `EfficientFrontier.get_most_diversified_portfolio()` retries failed solves
+  from feasible weights and checks the returned portfolio. It distinguishes
+  proven infeasible targets from unresolved solver failures. Regression tests
+  cover `EfficientFrontier.mdp_points` and the global MDP marker on the recorded
+  MOEX and LSE returns ([#158](https://github.com/mbk-dev/okama/issues/158)).
+- `AssetList` and `EfficientFrontier` report an unavailable exchange-rate
+  symbol through `SymbolNotFoundError`, with the source asset and requested
+  currency when the lookup is for a conversion
+  ([#167](https://github.com/mbk-dev/okama/issues/167)).
 - `PortfolioDCF.find_the_largest_withdrawals_size()` records optimization
   attempts without deprecated pandas row insertion. Scalar
   `PortfolioDCF.wealth_index()` and `PortfolioDCF.cash_flow_ts()` calculations
@@ -39,6 +54,9 @@ calendar indexes and results across supported pandas versions.
   `Rebalance.wealth_ts()` ([#153](https://github.com/mbk-dev/okama/issues/153)).
 - Update the implementation and reproduction links in the frontier and
   calendar batching reports.
+- GitHub Actions builds and validates the wheel and source distribution from
+  the exact commit under test. Automatic source audits run Gitleaks, and the
+  full audit remains available by manual dispatch.
 
 ## [4.0.1] - 2026-10-26
 
