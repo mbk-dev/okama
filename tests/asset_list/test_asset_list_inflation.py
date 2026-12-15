@@ -143,7 +143,7 @@ def test_real_drawdowns_reveal_losses_hidden_by_nominal_growth(mocker):
 
     The asset price grows +0.1% per month while inflation is +0.5% per month:
     nominal drawdowns stay at zero, but the inflation-adjusted wealth index declines
-    by the constant real rate every month after the first one.
+    by the constant real rate from the first month onward.
     """
     r_a, r_i = 0.001, 0.005
     idx = _patch_constant_inflation_env(mocker, r_a=r_a, r_i=r_i)
@@ -156,7 +156,7 @@ def test_real_drawdowns_reveal_losses_hidden_by_nominal_growth(mocker):
     assert isinstance(dd_real, pd.DataFrame)
     assert list(dd_real.columns) == ["A.US"]
     real_rate = (1.0 + r_a) / (1.0 + r_i) - 1.0
-    expected = pd.Series([(1.0 + real_rate) ** k - 1.0 for k in range(len(idx))], index=idx, name="A.US")
+    expected = pd.Series([(1.0 + real_rate) ** (k + 1) - 1.0 for k in range(len(idx))], index=idx, name="A.US")
     pd.testing.assert_series_equal(dd_real["A.US"], expected)
 
 

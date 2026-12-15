@@ -342,8 +342,10 @@ class PortfolioDCF:
         - ``t = 0`` (one month before ``first_date``): ``-initial_investment``
         - ``t = 1 .. N``: ``-cash_flow_ts`` (withdrawals become inflows, contributions outflows)
         - ``t = N`` (``last_date``): additionally ``+`` the terminal wealth index value
-          (liquidation; floored at 0, so the terminal withdrawal happens only if there is
-          a positive balance left)
+          (liquidation of any remaining balance)
+
+        If the portfolio is depleted, only the funded part of the final withdrawal
+        is counted and subsequent cash flows are excluded.
 
         The annualized effective IRR is returned. With no intermediate cash flows the
         result equals ``Portfolio.get_cagr`` for the full period.
@@ -372,17 +374,12 @@ class PortfolioDCF:
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
 
-        cash_flow = self.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=True)
-        terminal = self.wealth_index(discounting="fv", include_negative_values=False)[self.parent.symbol].iloc[-1]
-        initial_investment = self.cashflow_parameters.initial_investment
-        n_months = self.parent.ror.shape[0]
-
-        flows = np.empty(n_months + 1, dtype=float)
-        flows[0] = -initial_investment
-        flows[1:] = -cash_flow.reindex(self.parent.ror.index).fillna(0.0).to_numpy()
-        flows[-1] += terminal
-
-        return float(dcf_calculations.irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)[0])
+        cash_flow = self.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=False)
+        cash_flow = cash_flow.reindex(self.parent.ror.index).fillna(0.0).to_frame(self.parent.symbol)
+        wealth = self.wealth_index(discounting="fv", include_negative_values=True)
+        return float(
+            dcf_calculations.irr_from_wealth(wealth, cash_flow, self.cashflow_parameters.initial_investment)[0]
+        )
 
     @property
     def wealth_index_fv_with_assets(self) -> pd.DataFrame:
@@ -907,6 +904,7 @@ class PortfolioDCF:
         - ``t = 1 .. M``: ``-monte_carlo_cash_flow`` (withdrawals become inflows)
         - ``t = M``: additionally ``+`` the terminal wealth value (floored at 0)
 
+        Each path includes the funded part of the withdrawal that depletes it.
         With no intermediate cash flows each path's IRR equals that path's CAGR.
 
         Returns
@@ -928,18 +926,9 @@ class PortfolioDCF:
         """
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
-        cashflow_parameters = self.cashflow_parameters
-        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
+        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=True)
         cash_flow = self.monte_carlo_cash_flow(discounting="fv", remove_if_wealth_index_negative=False)
-        # Zero a path's cash flow once its (floored) wealth is depleted, consistent per path.
-        cash_flow = cash_flow.where(wealth.reindex(cash_flow.index) != 0, 0.0)
-        terminal = wealth.iloc[-1]
-        n_months, n_paths = cash_flow.shape
-        flows = np.empty((n_months + 1, n_paths), dtype=float)
-        flows[0, :] = -cashflow_parameters.initial_investment
-        flows[1:, :] = -cash_flow.to_numpy()
-        flows[-1, :] += terminal.reindex(cash_flow.columns).to_numpy()
-        irr = dcf_calculations.irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)
+        irr = dcf_calculations.irr_from_wealth(wealth, cash_flow, self.cashflow_parameters.initial_investment)
         return pd.Series(irr, index=cash_flow.columns, name="monte_carlo_irr")
 
     def find_the_largest_withdrawals_size(

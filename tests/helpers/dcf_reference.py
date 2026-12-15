@@ -469,7 +469,9 @@ def _simulate_paths_mc(  # noqa: C901
     # (they depend on the return paths only, so they are precomputed once).
     if cashflow_parameters.NAME == "CWD":
         wealth_for_dd = 1000 * np.cumprod(1 + returns, axis=0)
-        peaks = np.maximum.accumulate(wealth_for_dd, axis=0)
+        # Include the opening balance as the first peak (issue #171).
+        anchored = np.vstack([np.full(wealth_for_dd.shape[1], 1000.0), wealth_for_dd])
+        peaks = np.maximum.accumulate(anchored, axis=0)[1:]
         drawdowns = (wealth_for_dd - peaks) / peaks
         cwd_factors = _cwd_reduction_factor_matrix(cashflow_parameters, drawdowns)
 
