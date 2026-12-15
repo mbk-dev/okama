@@ -34,6 +34,15 @@ def test_ready_assets_still_reject_short_history(months: int) -> None:
         make_asset_list.ListMaker._get_asset_obj_dict([make_asset("A.US"), make_asset("B.US", months)])
 
 
+@pytest.mark.parametrize("with_period", [False, True])
+def test_ready_asset_accepts_exactly_three_months(with_period: bool) -> None:
+    item = make_asset("A.US", months=3)
+    if with_period:
+        item.pl = ok.settings.PeriodLength(0, 3)
+    result = make_asset_list.ListMaker._get_asset_obj_dict([item])
+    assert result["A.US"] is item
+
+
 def test_ready_assets_keep_last_duplicate_and_first_key_order() -> None:
     first, last = make_asset("B.US"), make_asset("B.US")
     middle = make_asset("A.US")
