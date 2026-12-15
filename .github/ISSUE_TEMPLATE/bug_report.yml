@@ -1,0 +1,46 @@
+name: Bug report
+description: Report an error or an unexpected result in okama.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search existing issues](https://github.com/mbk-dev/okama/issues?q=is%3Aissue) first.
+        For questions and feature ideas, use [Discussions](https://github.com/mbk-dev/okama/discussions).
+        Report one problem at a time. Give the issue a title that names the operation and the symptom.
+
+        **This report is public.** Use sample data and remove credentials, private holdings and personal information.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: |
+        Paste a small runnable example with imports and inputs, or list the steps or installation command.
+        Include symbols, currency, dates or a random seed when relevant. Use fenced code blocks for code.
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Paste the unexpected output or relevant traceback as text.
+      placeholder: After a 25% loss in month one and no change in month two, both drawdowns are zero.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result (Definition of Done)
+      description: How can someone verify the fix with your example? A short description is enough.
+      placeholder: Both months should show a drawdown of 25% from the opening value.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include okama and Python versions and your operating system. Add relevant dependency versions if known.
+      placeholder: |
+        okama version
+        Python version
+        Operating system
+        pandas and NumPy versions, if relevant
