@@ -4,6 +4,8 @@ body:
   - type: markdown
     attributes:
       value: |
+        **Security vulnerabilities:** Please contact the [project author](https://github.com/mbk-dev/okama/blob/master/pyproject.toml) privately by email. Do not post vulnerability details here.
+
         [Search existing issues](https://github.com/mbk-dev/okama/issues?q=is%3Aissue) first.
         For questions and feature ideas, use [Discussions](https://github.com/mbk-dev/okama/discussions).
         Report one problem at a time. Give the issue a title that names the operation and the symptom.

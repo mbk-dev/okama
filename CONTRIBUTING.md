@@ -112,6 +112,10 @@ If you have any questions related to the project, it is probably easiest to ask 
 
 ## Bugs/issues
 
+**Suspected security vulnerability?** Please keep the details out of public
+issues and discussions. Contact the project author privately using the email
+listed in [pyproject.toml](pyproject.toml).
+
 [Search open and closed issues](https://github.com/mbk-dev/okama/issues?q=is%3Aissue)
 before filing a report. If someone has already reported the same bug, add any
 new details there. Use [Discussions](https://github.com/mbk-dev/okama/discussions)
