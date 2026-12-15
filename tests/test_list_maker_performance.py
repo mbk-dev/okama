@@ -34,6 +34,15 @@ def test_ready_assets_still_reject_short_history(months: int) -> None:
         make_asset_list.ListMaker._get_asset_obj_dict([make_asset("A.US"), make_asset("B.US", months)])
 
 
+@pytest.mark.parametrize("with_period", [False, True])
+def test_ready_asset_accepts_exactly_three_months(with_period: bool) -> None:
+    item = make_asset("A.US", months=3)
+    if with_period:
+        item.pl = ok.settings.PeriodLength(0, 3)
+    result = make_asset_list.ListMaker._get_asset_obj_dict([item])
+    assert result["A.US"] is item
+
+
 def test_ready_assets_keep_last_duplicate_and_first_key_order() -> None:
     first, last = make_asset("B.US"), make_asset("B.US")
     middle = make_asset("A.US")
@@ -170,12 +179,9 @@ def test_yield_forecast_dividends_remain_excluded(mocker) -> None:
 
 
 def test_yield_preserves_foreign_currency_conversion(yield_list, mocker) -> None:
-    class CurrencyWithPrices(FakeCurrencyAsset):
-        def __init__(self, symbol: str, first_date: str | None = None, last_date: str | None = None) -> None:
-            super().__init__(symbol, first_date, last_date)
-            self.close_monthly = pd.Series(np.linspace(1.5, 2.5, len(self.ror)), index=self.ror.index, name=symbol)
-
-    mocker.patch("okama.common.make_asset_list.asset.Asset", CurrencyWithPrices)
+    index = yield_list.assets_ror.index
+    rates = pd.Series(np.linspace(1.5, 2.5, len(index)), index=index, name="EURUSD.FX")
+    mocker.patch("okama.common.make_asset_list.QueryData.get_close", return_value=rates)
     yield_list.asset_obj_dict["A.US"].currency = "EUR"
     result = yield_list.dividend_yield
     pd.testing.assert_frame_equal(result, scalar_dividend_yield(yield_list), rtol=1e-12, atol=1e-12)
@@ -443,3 +449,49 @@ def test_simultaneous_lists_keep_independent_fx_sources(mocker: MockerFixture) -
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         np.testing.assert_allclose(list(pool.map(build, [0.02, -0.03])), [0.02, -0.03])
+
+
+@pytest.mark.parametrize("first_filtered", [True, False])
+def test_dividend_cache_respects_forecast_mode(mocker: MockerFixture, first_filtered: bool) -> None:
+    current = pd.Period.now("M")
+    index = pd.period_range(current - 1, current + 1, freq="M")
+    asset = FakeAsset("A.US", pd.Series(0.0, index=index, name="A.US"))
+    asset.dividends = pd.Series([1.0, 2.0, 3.0], index=index)
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    basket = ok.AssetList([asset], inflation=False)
+    for filtered in (first_filtered, not first_filtered):
+        dividends = basket._get_assets_dividends(remove_forecast=filtered)
+        assert dividends["A.US"].tolist() == [1.0, 2.0, 0.0 if filtered else 3.0]
+
+
+def test_dividend_calendar_is_built_once_per_basket(mocker: MockerFixture) -> None:
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    basket = ok.AssetList([make_asset("A.US"), make_asset("B.US")], inflation=False)
+    calendar = mocker.spy(pd, "date_range")
+    basket._get_assets_dividends()
+    assert calendar.call_count <= 1
+
+
+def test_list_dates_are_parsed_once(mocker: MockerFixture) -> None:
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    parse = mocker.spy(pd, "to_datetime")
+    basket = ok.AssetList([make_asset()], first_date="2020-03", last_date="2021-04", inflation=False)
+    assert basket.assets_ror.index.equals(pd.period_range("2020-03", "2021-04", freq="M"))
+    assert parse.call_count <= 2
+
+
+def test_ready_asset_returns_are_read_once_during_validation(mocker: MockerFixture) -> None:
+    class ReadyAsset:
+        symbol = "A.US"
+
+    returns = mocker.patch.object(ReadyAsset, "ror", create=True, new_callable=PropertyMock)
+    returns.return_value = make_asset().ror
+    make_asset_list.ListMaker._get_asset_obj_dict([ReadyAsset(), make_asset("B.US")])
+    returns.assert_called_once_with()
+
+
+def test_portfolio_dividend_calendar_follows_history_reload(synthetic_env: dict) -> None:
+    portfolio = ok.Portfolio(["A.US", "B.US"], inflation=False)
+    original = portfolio._get_assets_dividends()
+    portfolio.first_date = "2020-04"
+    pd.testing.assert_frame_equal(portfolio._get_assets_dividends(), original.loc["2020-04":])

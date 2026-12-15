@@ -11,6 +11,7 @@ import scipy.stats
 
 import okama.portfolios.dcf as dcf
 from okama import settings
+from okama.api.request_scope import data_request_scope
 from okama.common.helpers.rebalancing import Rebalance
 from okama.common import make_asset_list, validators
 from okama.common.helpers import helpers, ratios
@@ -108,6 +109,7 @@ class Portfolio(make_asset_list.ListMaker):
             self._assets, first_date=first_date, last_date=last_date, ccy=ccy, inflation=hasattr(self, "inflation")
         )
         self.__dict__.update(vars(history))
+        self.__dict__.pop("_dividend_padding", None)
         self._clear_cache()
         self.dcf.mc._clear_cf_cache()
         self.dcf.mc.ror = self.ror
@@ -836,10 +838,14 @@ class Portfolio(make_asset_list.ListMaker):
         2021-07  3.166335  16.003569
         [171 rows x 2 columns]
         """
-        df = self.weights_ts.mul(self.wealth_index.iloc[:, 0], axis=0).div(self.assets_close_monthly, axis=0)
+        return self._number_of_securities(self.assets_close_monthly)
+
+    def _number_of_securities(self, prices: pd.DataFrame) -> pd.DataFrame:
+        df = self.weights_ts.mul(self.wealth_index.iloc[:, 0], axis=0).div(prices, axis=0)
         return helpers.Frame.change_columns_order(df, self.symbols)
 
     @property
+    @data_request_scope()
     def dividends(self) -> pd.Series:
         """
         Calculate portfolio dividends monthly time series.
@@ -869,7 +875,10 @@ class Portfolio(make_asset_list.ListMaker):
         2021-07    2.114071
         Freq: M, Name: portfolio_2951.PF, Length: 171, dtype: float64
         """
-        s = (self._get_assets_dividends() * self.number_of_securities).sum(axis=1)
+        fx_rates: dict[str, pd.Series] = {}
+        dividends = self._get_assets_dividends(fx_rates=fx_rates)
+        prices = self._get_assets_close_monthly(fx_rates)
+        s = (dividends * self._number_of_securities(prices)).sum(axis=1)
         s = s.rename(self.symbol)
         return s
 

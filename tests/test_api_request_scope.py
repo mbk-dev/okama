@@ -330,3 +330,50 @@ def test_metadata_cache_key_preserves_complete_request_parameters(transport) -> 
         API.connect(endpoint=API.endpoint_symbol, symbol="A.US", first_date="2011-01-01", period="d")
         API.connect(endpoint=API.endpoint_symbol, symbol="A.US", first_date=pd.Timestamp("2010-01-01"), period="m")
     assert len(calls) == 3
+
+
+monthly_calculations = pytest.mark.parametrize(
+    ("constructor", "attribute"),
+    [
+        (ok.AssetList, "assets_close_monthly"),
+        (ok.AssetList, "dividends_annual"),
+        (ok.AssetList, "dividend_yield"),
+        (ok.Portfolio, "dividends"),
+    ],
+)
+
+
+@monthly_calculations
+def test_monthly_conversion_requests_only_one_close_per_fx_pair(
+    transport: tuple, monkeypatch: pytest.MonkeyPatch, constructor: type, attribute: str
+) -> None:
+    calls, _, _ = transport
+    monkeypatch.setattr("okama.api.namespaces.no_dividends_namespaces", lambda: [])
+    basket = constructor(["A.US", "B.US", "C.US", "D.US"], inflation=False)
+    for item, currency in zip(basket, ["EUR", "EUR", "GBP", "USD"], strict=True):
+        item.currency = currency
+    calls.clear()
+    result = getattr(basket, attribute)
+    assert not result.empty
+    fx = [call["url"] for call in calls if call["url"].endswith(".FX")]
+    assert sorted(fx) == [API.api_url + API.endpoint_close + pair for pair in ("EURUSD.FX", "GBPUSD.FX")]
+    if attribute == "assets_close_monthly":
+        assert result.iloc[0].tolist() == pytest.approx([1e-6, 1e-6, 1e-6, 0.001])
+        calls.clear()
+        pd.testing.assert_frame_equal(basket.assets_close_monthly, result)
+        assert len([call for call in calls if call["url"].endswith(".FX")]) == 2
+
+
+@monthly_calculations
+def test_monthly_data_shares_one_session_per_calculation(
+    transport: tuple, monkeypatch: pytest.MonkeyPatch, constructor: type, attribute: str
+) -> None:
+    calls, _, close = transport
+    monkeypatch.setattr("okama.api.namespaces.no_dividends_namespaces", lambda: [])
+    basket = constructor(["A.US", "B.US"], inflation=False)
+    calls.clear()
+    close.reset_mock()
+    assert not getattr(basket, attribute).empty
+    assert len(calls) >= 2
+    assert len({call["session"] for call in calls}) == 1
+    assert close.call_count == 1
