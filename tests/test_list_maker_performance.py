@@ -6,6 +6,7 @@ from unittest.mock import PropertyMock
 import numpy as np
 import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 
 import okama as ok
 from okama.common import make_asset_list
@@ -287,7 +288,7 @@ def test_scalar_dividend_yield_keeps_month_windows_without_nanosecond_warning():
     pd.testing.assert_series_equal(actual, expected, rtol=1e-12, atol=1e-12)
 
 
-def test_fx_reuse_is_local_to_one_list_and_exact_window(mocker) -> None:
+def test_fx_reuse_is_local_to_one_list_and_exact_window(mocker: MockerFixture) -> None:
     assets = [make_asset(f"A{i}.US") for i in range(16)]
     for item in assets:
         item.currency = "EUR"
@@ -299,7 +300,7 @@ def test_fx_reuse_is_local_to_one_list_and_exact_window(mocker) -> None:
     assert sum(c.kwargs.get("symbol") == "EURUSD.FX" for c in load.call_args_list) == 2
 
 
-def test_fx_reuse_separates_different_currencies_and_dates(mocker) -> None:
+def test_fx_reuse_separates_different_currencies_and_dates(mocker: MockerFixture) -> None:
     assets = [make_asset("A.US"), make_asset("B.US", 25), make_asset("C.US")]
     for item, currency in zip(assets, ["EUR", "EUR", "GBP"], strict=True):
         item.currency = currency

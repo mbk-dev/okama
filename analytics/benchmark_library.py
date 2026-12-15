@@ -57,7 +57,7 @@ def run() -> dict[str, Any]:
 
     def record(name: str, call: Callable[[], Any]) -> None:
         results[name] = measure(call)
-        print(name, round(results[name]["median_ms"], 3), flush=True)
+        print(f"{name} {results[name]['median_ms']:.3f}", flush=True)
 
     with patch("requests.Session.get", offline_transport()):
         record(

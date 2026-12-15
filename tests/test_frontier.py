@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 from numpy.testing import assert_allclose
 
 import okama as ok
@@ -307,7 +308,7 @@ def test_frontier_ctor_ticker_names_default(synthetic_env):
     assert ef2._labels_mode == "name"
 
 
-def test_mdp_prepares_asset_statistics_once(ef_three: ok.EfficientFrontierSingle, mocker) -> None:
+def test_mdp_prepares_asset_statistics_once(ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture) -> None:
     ror = ef_three.assets_ror
     target = float(ror.mean().mean())
     mean = mocker.spy(ror, "mean")

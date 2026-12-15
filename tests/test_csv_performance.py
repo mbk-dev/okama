@@ -5,11 +5,12 @@ from io import StringIO
 import numpy as np
 import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 
 from okama.api.data_queries import QueryData
 
 
-def test_regular_series_uses_c_engine(mocker) -> None:
+def test_regular_series_uses_c_engine(mocker: MockerFixture) -> None:
     reader = mocker.spy(pd, "read_csv")
     QueryData.csv_to_series("Date,A.US\n2020-01-01,0.01\n2020-02-01,-1.3e-5\n", "M")
     assert reader.call_args.kwargs["engine"] == "c"
