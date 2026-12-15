@@ -466,11 +466,13 @@ def test_asset_dates_retain_full_api_history(mocker: MockerFixture) -> None:
     al = ok.AssetList(["A.US"], first_date="2020-01", last_date="2021-12", inflation=True)
     assert all(call.kwargs.get("first_date") == "2020-01" for call in get.call_args_list)
     assert al.newest_asset == "A.US"
+    requests_after_loading = get.call_count
     assert al.eldest_asset == "USD"
     assert al.assets_first_dates["A.US"] == pd.Timestamp("2019-01")
     assert al.assets_last_dates["A.US"] == pd.Timestamp("2022-12")
     assert len(al.assets_ror) == 24
     assert al.assets_first_dates["USD.INFL"] == pd.Timestamp("2000-01")
+    assert get.call_count == requests_after_loading
 
 
 def test_rolling_alpha_excludes_older_returns(synthetic_env: dict) -> None:
