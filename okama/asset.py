@@ -60,14 +60,19 @@ class Asset:
             raise ShortPeriodLengthError(f"No monthly returns for {self.symbol}.")
         self._set_first_last_dates()
         distributions = self.info.get("distributions")
-        if isinstance(distributions, dict) and distributions.get("return_basis") == "price_only_incomplete":
+        if not isinstance(distributions, dict):
+            distributions = {}
+        if distributions.get("return_basis") == "price_only_incomplete":
             warnings.warn(
                 f"{self.symbol}: the data API provides price-only returns that exclude cash distributions.",
                 IncompleteTotalReturnWarning,
                 stacklevel=2,
             )
         # Keep the missing-history check for the known funds on APIs without coverage metadata.
-        elif self.symbol in {"TPAY.MOEX", "FLOW.MOEX", "AKIE.MOEX"}:
+        elif (
+            self.symbol in {"TPAY.MOEX", "FLOW.MOEX", "AKIE.MOEX"}
+            and distributions.get("payment_coverage") != "verified"
+        ):
             if data_queries.QueryData.get_dividends(self.symbol).empty:
                 warnings.warn(
                     f"{self.symbol}: distribution history is missing from the data API. "
