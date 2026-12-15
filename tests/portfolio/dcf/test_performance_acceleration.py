@@ -389,3 +389,13 @@ def test_unsupported_mc_draw_mutations_use_fresh_outputs(dcf, previous_cache):
             dcf.mc.monte_carlo_returns_ts, dcf.cashflow_parameters, dcf.discount_rate
         )
         pd.testing.assert_frame_equal(dcf.monte_carlo_wealth(), expected, rtol=1e-12, atol=1e-12)
+
+
+def test_fixed_mc_flows_share_one_internal_column_but_return_independent_copies(dcf) -> None:
+    dcf.monte_carlo_wealth()
+    cached = dcf._monte_carlo_cash_flow_fv.to_numpy(copy=False)
+    assert cached.strides[1] == 0
+    flows = dcf.monte_carlo_cash_flow("fv", False)
+    original = flows.copy()
+    flows.iloc[0, 0] += 42
+    pd.testing.assert_frame_equal(dcf.monte_carlo_cash_flow("fv", False), original, check_exact=True)

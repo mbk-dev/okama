@@ -532,6 +532,7 @@ def _simulate_paths_mc(  # noqa: C901
     initial_balance: float | np.ndarray | None = None,
     month_offset: int = 0,
     task: Literal["monte_carlo", "backtest"] = "monte_carlo",
+    compact_flows: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """One vectorized Monte Carlo pass over all paths.
 
@@ -604,7 +605,13 @@ def _simulate_paths_mc(  # noqa: C901
         cwd_factors = _cwd_reduction_factor_matrix(cashflow_parameters, drawdowns)
 
     wealth = np.empty((n_rows, n_cols))
-    cash_flow = np.zeros((n_rows, n_cols))
+    # Deterministic flows are identical across paths until the public depletion mask.
+    shared = (
+        compact_flows
+        and n_cols > 1
+        and (frequency == "none" or cashflow_parameters.NAME in ("fixed_amount", "time_series"))
+    )
+    cash_flow = np.zeros((n_rows, 1 if shared else n_cols))
     if initial_balance is None:
         balance = np.full(n_cols, float(cashflow_parameters.initial_investment))
     else:
@@ -666,6 +673,8 @@ def _simulate_paths_mc(  # noqa: C901
             balance = balance + cashflow_value
             wealth[stop - 1] = balance
 
+    if shared:
+        cash_flow = np.broadcast_to(cash_flow, (n_rows, n_cols))
     return wealth, cash_flow
 
 
@@ -675,7 +684,7 @@ def get_monte_carlo_cashflow_outputs(
     discount_rate: float,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Wrap both owned engine outputs without running the recurrence twice."""
-    wealth, cash = _simulate_paths_mc(ror, cashflow_parameters, discount_rate)
+    wealth, cash = _simulate_paths_mc(ror, cashflow_parameters, discount_rate, compact_flows=True)
     data = np.vstack([np.full((1, ror.shape[1]), cashflow_parameters.initial_investment), wealth])
     return (
         pd.DataFrame(data, index=ror.index.insert(0, ror.index[0] - 1), columns=ror.columns, copy=False),
