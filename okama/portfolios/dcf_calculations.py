@@ -599,7 +599,7 @@ def _simulate_paths_mc(  # noqa: C901
     # (they depend on the return paths only, so they are precomputed once).
     if cashflow_parameters.NAME == "CWD":
         wealth_for_dd = 1000 * np.cumprod(1 + returns, axis=0)
-        peaks = np.maximum.accumulate(wealth_for_dd, axis=0)
+        peaks = np.maximum.accumulate(wealth_for_dd, axis=0).clip(min=1000)
         drawdowns = (wealth_for_dd - peaks) / peaks
         cwd_factors = _cwd_reduction_factor_matrix(cashflow_parameters, drawdowns)
 
@@ -765,6 +765,20 @@ def discount_monthly_cash_flow(
     else:
         discount_factors = (1.0 + monthly_discount_rate) ** np.arange(number_of_months)[::-1]
     return cash_flow_fv.div(discount_factors, axis=0)
+
+
+def irr_from_wealth(wealth: pd.DataFrame, cash_flow: pd.DataFrame, initial_investment: float) -> np.ndarray:
+    """Compute investor IRRs from unfloored balances and scheduled portfolio cash flows."""
+    balances = wealth.loc[cash_flow.index, cash_flow.columns].to_numpy()
+    flows = np.empty((len(cash_flow) + 1, len(cash_flow.columns)))
+    flows[0] = -initial_investment
+    flows[1:] = -cash_flow.to_numpy()
+    # A negative closing balance is the unfunded part of the last withdrawal.
+    flows[1:] -= np.minimum(np.maximum(flows[1:], 0), np.maximum(-balances, 0))
+    depleted = np.logical_or.accumulate(balances <= 0, axis=0)
+    flows[2:][depleted[:-1]] = 0
+    flows[-1] += np.where(depleted[-1], 0, balances[-1])
+    return irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)
 
 
 def _irr_initial_guess(cashflows: np.ndarray) -> np.ndarray:
