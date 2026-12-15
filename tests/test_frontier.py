@@ -354,3 +354,41 @@ def test_frontier_failed_build_recomputes_after_input_changes(
     expected = [ef_three.minimize_risk(x, monthly_return=True) for x in ef_three.mean_return_range]
     actual = ef_three.ef_points
     pd.testing.assert_frame_equal(actual, pd.DataFrame(expected)[actual.columns], check_exact=True)
+
+
+@pytest.mark.parametrize("size", [3, 32])
+def test_mdp_matches_frozen_global_target_and_line(size: int, mocker: MockerFixture) -> None:
+    from analytics.benchmark_calendar_batching import Currency, returns_frame
+    from tests.helpers.factories import FakeAsset
+    from tests.helpers.optimizer_reference import ScalarMDP
+
+    mocker.patch("okama.asset.Asset", Currency)
+    frame = returns_frame(600, size)
+    assets = [FakeAsset(c, frame[c]) for c in frame]
+    current = ok.EfficientFrontierSingle(assets, inflation=False, n_points=5)
+    original = ScalarMDP(assets, inflation=False, n_points=5)
+    means = current.assets_ror.mean().to_numpy()
+    for target in (None, float(means.mean())):
+        expected = original.get_most_diversified_portfolio(target, monthly_return=True)
+        actual = current.get_most_diversified_portfolio(target, monthly_return=True)
+        assert actual == expected
+        weights = np.array([actual[s] for s in frame])
+        assert abs(weights.sum() - 1) < 1e-6
+        assert np.all((weights >= 0) & (weights <= 1))
+        if target is not None:
+            assert abs(weights @ means - target) < 1e-6
+        assert actual["Diversification ratio"] > 0
+    line = current.mdp_points
+    pd.testing.assert_frame_equal(line, original.mdp_points, check_exact=True)
+    weights = line[frame.columns].to_numpy()
+    assert np.all((weights >= 0) & (weights <= 1))
+    assert_allclose(weights.sum(axis=1), 1, atol=1e-6, rtol=0)
+    assert_allclose(weights @ means, current.mean_return_range, atol=1e-6, rtol=0)
+
+
+def test_single_mdp_preserves_solver_failure(ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture) -> None:
+    from scipy.optimize import OptimizeResult
+
+    mocker.patch("okama.frontier.single_period.minimize", return_value=OptimizeResult(success=False))
+    with pytest.raises(RuntimeError, match="No solutions were found"):
+        ef_three.get_most_diversified_portfolio()
