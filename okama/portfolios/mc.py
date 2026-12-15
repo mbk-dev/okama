@@ -115,6 +115,23 @@ def generate_returns_ts(
     match distribution:
         case "norm":
             random_returns = rng.normal(parameters[0], parameters[1], (n_rows, n_paths))
+        case "lognorm" | "t" if (
+            type(rng) is np.random.Generator
+            and type(n_paths) is int
+            and parameters[0] > 0
+            and parameters[2] > 0
+            and np.isfinite(parameters).all()
+        ):
+            # Preserve the distribution's draw order and transform the owned sample in place.
+            shape, loc, scale = parameters
+            if distribution == "t":
+                random_returns = rng.standard_t(shape, size=(n_rows, n_paths))
+            else:
+                random_returns = rng.standard_normal((n_rows, n_paths))
+                random_returns *= shape
+                np.exp(random_returns, out=random_returns)
+            random_returns *= scale
+            random_returns += loc
         case "lognorm":
             random_returns = scipy.stats.lognorm(parameters[0], loc=parameters[1], scale=parameters[2]).rvs(
                 size=[n_rows, n_paths], random_state=rng

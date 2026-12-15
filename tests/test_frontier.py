@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 from numpy.testing import assert_allclose
 
 import okama as ok
@@ -305,3 +306,112 @@ def test_frontier_ctor_ticker_names_default(synthetic_env):
     assert ef._labels_mode == "ticker"  # default ticker_names=True
     ef2 = ok.EfficientFrontierSingle(["IDX.US", "A.US", "B.US"], inflation=False, n_points=3, ticker_names=False)
     assert ef2._labels_mode == "name"
+
+
+def test_mdp_prepares_asset_statistics_once(ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture) -> None:
+    ror = ef_three.assets_ror
+    target = float(ror.mean().mean())
+    mean = mocker.spy(ror, "mean")
+    std = mocker.spy(ror, "std")
+    ef_three.get_most_diversified_portfolio(target_return=target, monthly_return=True)
+    assert (mean.call_count, std.call_count) == (1, 1)
+
+
+def test_frontier_prepares_covariance_once_per_table(
+    ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture
+) -> None:
+    # Isolate the point loop from the two independent endpoint optimizations.
+    targets = ef_three.mean_return_range
+    mocker.patch.object(type(ef_three), "mean_return_range", new_callable=mocker.PropertyMock, return_value=targets)
+    covariance = mocker.spy(ef_three.assets_ror, "cov")
+    table = ef_three.ef_points
+    assert covariance.call_count == 1
+    assert ef_three.ef_points is table
+    ef_three.bounds = ef_three.bounds
+    assert ef_three.ef_points is not table
+    assert covariance.call_count == 2
+
+
+def test_frontier_respects_custom_minimizer(synthetic_env: object) -> None:
+    class CustomFrontier(ok.EfficientFrontierSingle):
+        def minimize_risk(self, target_return: float, monthly_return: bool = False, tolerance: float = 1e-8) -> dict:
+            return {**super().minimize_risk(target_return, monthly_return, tolerance), "custom": True}
+
+    frontier = CustomFrontier(["IDX.US", "A.US", "B.US"], inflation=False, n_points=4)
+    assert frontier.ef_points["custom"].all()
+
+
+def test_frontier_failed_build_recomputes_after_input_changes(
+    ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture
+) -> None:
+    fail = mocker.patch.object(ef_three, "_minimize_monthly_risk", side_effect=RuntimeError("failed"))
+    with pytest.raises(RuntimeError, match="failed"):
+        _ = ef_three.ef_points
+    mocker.stop(fail)
+    ef_three._assets_ror = ef_three.assets_ror.iloc[:, ::-1].copy()
+    ef_three._assets_ror.iloc[0, 0] += 0.01
+    ef_three.bounds = ((0.0, 0.8), (0.0, 1.0), (0.0, 1.0))
+    expected = [ef_three.minimize_risk(x, monthly_return=True) for x in ef_three.mean_return_range]
+    actual = ef_three.ef_points
+    pd.testing.assert_frame_equal(actual, pd.DataFrame(expected)[actual.columns], check_exact=True)
+
+
+@pytest.mark.parametrize("size", [3, 32])
+def test_mdp_matches_frozen_global_target_and_line(size: int, mocker: MockerFixture) -> None:
+    from analytics.benchmark_calendar_batching import Currency, returns_frame
+    from tests.helpers.factories import FakeAsset
+    from tests.helpers.optimizer_reference import ScalarMDP
+
+    mocker.patch("okama.asset.Asset", Currency)
+    frame = returns_frame(600, size)
+    assets = [FakeAsset(c, frame[c]) for c in frame]
+    current = ok.EfficientFrontierSingle(assets, inflation=False, n_points=5)
+    original = ScalarMDP(assets, inflation=False, n_points=5)
+    means = current.assets_ror.mean().to_numpy()
+    for target in (None, float(means.mean())):
+        expected = original.get_most_diversified_portfolio(target, monthly_return=True)
+        actual = current.get_most_diversified_portfolio(target, monthly_return=True)
+        assert actual == expected
+        weights = np.array([actual[s] for s in frame])
+        assert abs(weights.sum() - 1) < 1e-6
+        assert np.all((weights >= 0) & (weights <= 1))
+        if target is not None:
+            assert abs(weights @ means - target) < 1e-6
+        assert actual["Diversification ratio"] > 0
+    line = current.mdp_points
+    pd.testing.assert_frame_equal(line, original.mdp_points, check_exact=True)
+    weights = line[frame.columns].to_numpy()
+    assert np.all((weights >= 0) & (weights <= 1))
+    assert_allclose(weights.sum(axis=1), 1, atol=1e-6, rtol=0)
+    assert_allclose(weights @ means, current.mean_return_range, atol=1e-6, rtol=0)
+
+
+def test_single_mdp_preserves_solver_failure(ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture) -> None:
+    from scipy.optimize import OptimizeResult
+
+    mocker.patch("okama.frontier.single_period.minimize", return_value=OptimizeResult(success=False))
+    with pytest.raises(RuntimeError, match="No solutions were found"):
+        ef_three.get_most_diversified_portfolio()
+
+
+@pytest.mark.parametrize(("months", "size"), [(252, 3), (600, 32)])
+def test_ef_points_share_statistics_and_match_frozen_solver(months: int, size: int, mocker: MockerFixture) -> None:
+    from analytics.benchmark_calendar_batching import Currency, returns_frame
+    from tests.helpers.factories import FakeAsset
+    from tests.helpers.optimizer_reference import ScalarOptimizer
+
+    mocker.patch("okama.asset.Asset", Currency)
+    frame = returns_frame(months, size)
+    assets = [FakeAsset(c, frame[c]) for c in frame]
+    current = ok.EfficientFrontierSingle(assets, inflation=False, n_points=20)
+    original = ScalarOptimizer(assets, inflation=False, n_points=20)
+    expected = original.ef_points
+    # Endpoint solves each evaluate risk once. Count the 20-point loop separately.
+    targets = current.mean_return_range
+    mocker.patch.object(type(current), "mean_return_range", new_callable=mocker.PropertyMock, return_value=targets)
+    covariance = mocker.spy(current.assets_ror, "cov")
+    means = mocker.spy(current.assets_ror, "mean")
+    actual = current.ef_points
+    assert (covariance.call_count, means.call_count) == (1, 1)
+    assert actual.shape == (20, size + 3)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)

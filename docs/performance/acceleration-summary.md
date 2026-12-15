@@ -1,5 +1,6 @@
 # Delivered calculation speedups and consumer capacity planning
 
+See the [follow-up workflow report](library-wave.md) for the later MDP, CSV, FX and simulation measurements and trade-offs.
 Snapshot: 26 October 2026, earlier library `dev` delivery through `370204bf7db4901626281b3ce624edbb11f84450`, plus pairwise implementation `24d3147`. This is a consolidated record of measured, implemented improvements, including the subsequent pairwise-frontier implementation. It is not a claim that a package release or downstream deployment already contains them.
 
 ## Delivery and evidence
