@@ -1000,7 +1000,6 @@ class AssetList(make_asset_list.ListMaker):
         RGBITR.INDX    0.017357
         dtype: float64
         """
-        # TODO: make a single method with mean_return
         if not hasattr(self, "inflation"):
             raise ValueError("Real Return is not defined. Set inflation=True to calculate.")
         df = pd.concat([self.assets_ror, self.inflation_ts], axis=1, join="inner")
@@ -1449,38 +1448,16 @@ class AssetList(make_asset_list.ListMaker):
             return helpers.Index.tracking_error(self.assets_ror)
 
     def index_corr(self, rolling_window: int | None = None) -> pd.DataFrame:
-        """
-        Compute correlation with the index (or benchmark) time series for the assets. Expanding or rolling correlation
-        is available.
+        """Return monthly correlations for each asset against the first symbol.
 
-        Index (benchmark) should be in the first position of the symbols list in AssetList parameters.
-        There should be at least 12 months of historical data.
-
-        Parameters
-        ----------
-        rolling_window : int or None, default None
-            Size of the moving window in months. Must be at least 12 months.
-            If None calculate expanding correlation with index.
-
-        Returns
-        -------
-        DataFrame
-            Rolling or expanding correlation with the index (or benchmark) time series for each asset.
+        Use at least 12 months of history. With rolling_window=None the sample
+        expands over time. Otherwise use a trailing window of at least 12 months.
 
         Examples
         --------
         >>> import matplotlib.pyplot as plt
-
         >>> sp = ok.AssetList(["SP500TR.INDX", "VBMFX.US", "GC.COMM"])
-        >>> sp.names
-        {'SP500TR.INDX': 'S&P 500 (TR)',
-        'VBMFX.US': 'VANGUARD TOTAL BOND MARKET INDEX FUND INVESTOR SHARES',
-        'GC.COMM': 'Gold'}
-        >>> sp.index_corr().plot()  # expanding correlation with S&P 500
-        >>> plt.show()
-
-        To calculate rolling correlation with S&P 500 set `rolling_window` to a number of months (moving window size):
-
+        >>> sp.index_corr().plot()
         >>> sp.index_corr(rolling_window=24).plot()
         >>> plt.show()
         """
@@ -1489,50 +1466,17 @@ class AssetList(make_asset_list.ListMaker):
         return helpers.Index.expanding_cov_cor(self.assets_ror, fn="corr")
 
     def index_beta(self, rolling_window: int | None = None) -> pd.DataFrame:
-        """
-        Compute beta coefficient time series for the assets.
+        """Return monthly beta coefficients for each asset against the first symbol.
 
-        Beta coefficient is defined in Capital Asset Pricing Model (CAPM). It is a measure of how
-        an individual asset moves (on average) when the benchmark increases or decreases. When beta is positive,
-        the asset price tends to move in the same direction as the benchmark,
-        and the magnitude of beta tells by how much.
-
-        Index (benchmark) should be in the first position of the symbols list in AssetList parameters.
-        There should be at least 12 months of historical data.
-
-        Parameters
-        ----------
-        rolling_window : int or None, default None
-            Size of the moving window in months. Must be at least 12 months.
-            If None calculate expanding beta coefficient.
-
-        Returns
-        -------
-        DataFrame
-            rollinf or expanding beta coefficient time series for each asset.
-
-        See Also
-        --------
-        index_corr : Compute correlation with the index (or benchmark).
-        index_rolling_corr : Compute rolling correlation with the index (or benchmark).
-        index_beta : Compute beta coefficient.
+        Use at least 12 months of history. With rolling_window=None the sample
+        expands over time. Otherwise use a trailing window of at least 12 months.
 
         Examples
         --------
         >>> import matplotlib.pyplot as plt
-
-        >>> sp = ok.AssetList(["SP500TR.INDX", "VBMFX.US", "GC.COMM", "VNQ.US"])
-        >>> sp.names
-        {'SP500TR.INDX': 'S&P 500 (TR)',
-        'VBMFX.US': 'VANGUARD TOTAL BOND MARKET INDEX FUND INVESTOR SHARES',
-        'GC.COMM': 'Gold',
-        'VNQ.US': 'Vanguard Real Estate Index Fund ETF Shares'}
+        >>> sp = ok.AssetList(["SP500TR.INDX", "VBMFX.US", "GC.COMM"])
         >>> sp.index_beta().plot()
-        >>> plt.show()
-
-        To calculate rolling beta set `rolling_window` to a number of months (moving window size):
-
-        >>> sp.index_beta(rolling_window=12 * 5).plot()  # 5 years moving window
+        >>> sp.index_beta(rolling_window=24).plot()
         >>> plt.show()
         """
         if rolling_window:
@@ -1544,8 +1488,43 @@ class AssetList(make_asset_list.ListMaker):
             )
         return helpers.Index.beta(self.assets_ror)
 
-    # TODO: add index_alpha() method
-    # TODO: add index_information_ratio() method
+    def _index_window(
+        self, returns: pd.DataFrame, window: int | None
+    ) -> pd.core.window.Expanding | pd.core.window.Rolling:
+        if self.assets_ror.shape[1] < 2:
+            raise ValueError("At least 2 symbols should be provided for benchmark comparisons.")
+        if window is None:
+            return returns.expanding(min_periods=settings._MONTHS_PER_YEAR)
+        check_rolling_window(window, returns)
+        return returns.rolling(window)
+
+    def index_alpha(self, rolling_window: int | None = None) -> pd.DataFrame:
+        """Return annualized regression intercepts relative to the first asset.
+
+        Regress monthly returns on the benchmark with a zero risk-free rate.
+        Multiply each monthly intercept by 12. Use expanding samples from month
+        12 or a trailing window of at least 12 months. Zero variance gives NaN.
+        """
+        benchmark = self.assets_ror.iloc[:, 0]
+        assets = self._index_window(self.assets_ror.iloc[:, 1:], rolling_window)
+        index = self._index_window(self.assets_ror.iloc[:, :1], rolling_window)
+        variance = index.var().iloc[:, 0]
+        beta = assets.cov(benchmark).div(variance.where(variance > 0), axis=0)
+        alpha = assets.mean() - beta.mul(index.mean().iloc[:, 0], axis=0)
+        return alpha.iloc[(rolling_window or settings._MONTHS_PER_YEAR) - 1 :] * settings._MONTHS_PER_YEAR
+
+    def index_information_ratio(self, rolling_window: int | None = None) -> pd.DataFrame:
+        """Return annualized information ratios against the first asset.
+
+        Divide mean monthly active return by its sample standard deviation
+        and multiply by sqrt(12). Use expanding samples from month 12 or a
+        trailing window of at least 12 months. Zero tracking error gives NaN.
+        """
+        active = self.assets_ror.iloc[:, 1:].sub(self.assets_ror.iloc[:, 0], axis=0)
+        samples = self._index_window(active, rolling_window)
+        deviation = samples.std()
+        ratio = samples.mean() / deviation.where(deviation > 0)
+        return ratio.iloc[(rolling_window or settings._MONTHS_PER_YEAR) - 1 :] * np.sqrt(settings._MONTHS_PER_YEAR)
 
     # distributions
     @property
