@@ -6,6 +6,7 @@ import pytest
 from urllib.parse import parse_qs, urlparse
 
 import okama as ok
+from tests.helpers.factories import FakeCurrencyAsset
 
 # Note: These tests use the global synthetic_env fixture defined in tests/conftest.py
 # which patches asset loading and the currency Asset to avoid any external API calls.
@@ -484,3 +485,83 @@ def test_table_handles_asset_like_member_without_local_name(synthetic_env):
     del pf.asset_obj_dict["IDX.US"].local_name
     table = pf.table
     assert "local name" not in table.columns
+
+
+def test_changing_dates_refreshes_portfolio_and_simulation(pf_ab_monthly: ok.Portfolio) -> None:
+    pf = pf_ab_monthly
+    original = pf.ror
+    pf.dcf.set_mc_parameters(period=1, mc_number=3, seed=7)
+    assert pf.dcf.mc.monte_carlo_returns_ts.index[0] == pd.Period("2021-12")
+    pf.first_date = "2020-04"
+    pf.last_date = "2021-09"
+    assert pf.dcf.mc.monte_carlo_returns_ts.index[0] == pd.Period("2021-09")
+    pd.testing.assert_series_equal(pf.ror, original.iloc[3:-3])
+    pd.testing.assert_series_equal(pf.dcf.mc.ror, pf.ror)
+    pf.first_date = None
+    pd.testing.assert_series_equal(pf.ror, original.iloc[:-3])
+
+
+def test_changing_currency_reloads_fx(pf_ab_monthly: ok.Portfolio, synthetic_env: dict) -> None:
+    def currency(symbol: str, first_date: str | None = None, last_date: str | None = None) -> FakeCurrencyAsset:
+        fx = FakeCurrencyAsset(symbol, first_date, last_date)
+        if symbol == "USDEUR.FX":
+            fx.ror[:] = 0.01
+        return fx
+
+    pf = pf_ab_monthly
+    original = pf.ror.copy()
+    synthetic_env["m_currency_asset"].side_effect = currency
+    pf.currency = "EUR"
+    np.testing.assert_allclose(pf.ror, (1 + original) * 1.01 - 1)
+    pd.testing.assert_series_equal(pf.dcf.mc.ror, pf.ror)
+    assert pf.currency == pf.currencies["asset list"] == "EUR"
+
+
+def test_extra_cashflow_alias_updates_series(pf_ab_monthly: ok.Portfolio) -> None:
+    strategy = pf_ab_monthly.dcf.cashflow_parameters
+    strategy.extra_cashflow_ts = {"2020-02": 100}
+    assert strategy.time_series_dic == {"2020-02": 100}
+    assert strategy.time_series.loc["2020-02"] == 100
+
+
+def test_failed_date_change_preserves_portfolio(pf_ab_monthly: ok.Portfolio) -> None:
+    pf = pf_ab_monthly
+    original = pf.ror.copy()
+    with pytest.raises(ValueError):
+        pf.last_date = "invalid"
+    assert pf.last_date == pd.Timestamp("2021-12")
+    pd.testing.assert_series_equal(pf.ror, original)
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"),
+    [("first_date", "2020-03"), ("last_date", "2021-10"), ("ccy", "EUR"), ("last_date", "invalid")],
+)
+def test_history_change_preserves_portfolio_settings(synthetic_env: dict, attribute: str, value: str) -> None:
+    pf = ok.Portfolio(
+        ["A.US", "B.US"],
+        weights=[0.3, 0.7],
+        rebalancing_strategy=ok.Rebalance(period="year"),
+        symbol="custom.PF",
+        inflation=False,
+    )
+    pf.dcf.discount_rate = 0.07
+    pf.dcf.cashflow_parameters.initial_investment = 12_000
+    pf.dcf.cashflow_parameters.amount = -500
+    pf.dcf.set_mc_parameters(period=1, mc_number=5, seed=42)
+
+    if value == "invalid":
+        with pytest.raises(ValueError):
+            setattr(pf, attribute, value)
+    else:
+        setattr(pf, attribute, value)
+        assert getattr(pf, attribute) == (value if attribute == "ccy" else pd.Timestamp(value))
+
+    assert pf.weights == [0.3, 0.7]
+    assert pf.rebalancing_strategy.period == "year"
+    assert pf.symbol == "custom.PF"
+    assert pf.dcf.discount_rate == 0.07
+    assert pf.dcf.cashflow_parameters.initial_investment == 12_000
+    assert pf.dcf.cashflow_parameters.amount == -500
+    assert pf.dcf.mc.mc_number == 5
+    assert pf.dcf.mc.seed == 42

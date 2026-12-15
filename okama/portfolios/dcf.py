@@ -500,7 +500,6 @@ class PortfolioDCF:
         Timestamp('2015-01-31 00:00:00')
         """
         ws = self.wealth_index(discounting="fv", include_negative_values=False).loc[:, self.parent.symbol]
-        # TODO: change threshold to nominal value (idea)
         return helpers.Frame.get_survival_date(ws, self.discount_rate, threshold)
 
     @property
