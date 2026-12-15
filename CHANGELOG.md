@@ -5,6 +5,24 @@ All notable changes to **okama** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `AssetList.index_alpha()` calculates annualized regression alpha using a zero
+  risk-free rate. `AssetList.index_information_ratio()` calculates the annualized
+  information ratio. Both methods use the first asset as the benchmark and
+  support expanding and rolling windows of at least 12 months
+  ([#198](https://github.com/mbk-dev/okama/issues/198)).
+- `Portfolio` reloads returns when you change `first_date`, `last_date` or
+  `currency` (also available as `ccy`).
+- `CashFlow.extra_cashflow_ts` provides an alias for `CashFlow.time_series_dic`.
+
+### Fixed
+
+- `AssetList` and `Portfolio` report full asset history dates independently
+  of the selected calculation window.
+
 ## [4.0.2] - 2026-12-11
 
 This patch makes Efficient Frontier failures easier to diagnose and preserves

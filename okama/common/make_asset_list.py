@@ -9,6 +9,7 @@ import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 
 from okama import macro, asset, settings
+from okama.api.data_queries import QueryData
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
 from okama.common.helpers import helpers
@@ -60,31 +61,30 @@ class ListMaker(ABC):
             last_date=last_date,
         )
         (
-            self.first_date,
-            self.last_date,
-            self.newest_asset,
-            self.eldest_asset,
+            self._history_start,
+            self._history_end,
             self.names,
             self.local_names,
             self.currencies,
-            self.assets_first_dates,
-            self.assets_last_dates,
+            self._assets_first_dates,
+            self._assets_last_dates,
             self._assets_ror,
         ) = self._make_list(first_date=first_date, last_date=last_date).values()
-        # TODO: assets_first_date and assets_last_date must take dates from API, not limiting to last_data & first_date
-        # add used currency pares limitations
+        self._requested_first_date = first_date
+        self._requested_last_date = last_date
+        self._dates_loaded = False
         if first_date:
-            self.first_date = max(self.first_date, pd.to_datetime(first_date))
-        self._assets_ror = self._assets_ror[self.first_date :]
+            self._history_start = max(self._history_start, pd.to_datetime(first_date))
+        self._assets_ror = self._assets_ror[self._history_start :]
         if last_date:
-            self.last_date = min(self.last_date, pd.to_datetime(last_date))
+            self._history_end = min(self._history_end, pd.to_datetime(last_date))
         if inflation:
             self.inflation: str = f"{ccy}.INFL"
             self._inflation_instance = macro.Inflation(self.inflation, first_date, last_date)
             self.inflation_first_date: pd.Timestamp = self._inflation_instance.first_date
             self.inflation_last_date: pd.Timestamp = self._inflation_instance.last_date
-            self.first_date = max(self.first_date, self.inflation_first_date)
-            if last_date and self.inflation_last_date.to_period("M") < self.last_date.to_period("M"):
+            self._history_start = max(self._history_start, self.inflation_first_date)
+            if last_date and self.inflation_last_date.to_period("M") < self._history_end.to_period("M"):
                 warnings.warn(
                     f"Requested last_date {pd.to_datetime(last_date):%Y-%m} is shortened by "
                     f"{self.inflation} data ending at {self.inflation_last_date:%Y-%m}. "
@@ -92,13 +92,17 @@ class ListMaker(ABC):
                     UserWarning,
                     stacklevel=2,
                 )
-            self.last_date = min(self.last_date, self.inflation_last_date)
-            self.inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[self.first_date : self.last_date]
+            self._history_end = min(self._history_end, self.inflation_last_date)
+            self.inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[
+                self._history_start : self._history_end
+            ]
             # Add inflation to the date range dict
-            self.assets_first_dates.update({self.inflation: self.inflation_first_date})
-            self.assets_last_dates.update({self.inflation: self.inflation_last_date})
-        self._assets_ror: pd.DataFrame = self._assets_ror[self.first_date : self.last_date]
-        self.period_length: float = round((self.last_date - self.first_date) / np.timedelta64(365, "D"), ndigits=2)
+            self._assets_first_dates.update({self.inflation: self.inflation_first_date})
+            self._assets_last_dates.update({self.inflation: self.inflation_last_date})
+        self._assets_ror: pd.DataFrame = self._assets_ror[self._history_start : self._history_end]
+        self.period_length: float = round(
+            (self._history_end - self._history_start) / np.timedelta64(365, "D"), ndigits=2
+        )
         self.pl = settings.PeriodLength(
             self._assets_ror.shape[0] // settings._MONTHS_PER_YEAR,
             self._assets_ror.shape[0] % settings._MONTHS_PER_YEAR,
@@ -106,6 +110,60 @@ class ListMaker(ABC):
         self._pl_txt = f"{self.pl.years} years, {self.pl.months} months"
         self._dividend_yield: pd.DataFrame = pd.DataFrame(dtype=float)
         self._assets_dividends_ts: pd.DataFrame = pd.DataFrame(dtype=float)
+
+    @property
+    def first_date(self) -> pd.Timestamp:
+        return self._history_start
+
+    @first_date.setter
+    def first_date(self, value: pd.Timestamp) -> None:
+        self._history_start = value
+
+    @property
+    def last_date(self) -> pd.Timestamp:
+        return self._history_end
+
+    @last_date.setter
+    def last_date(self, value: pd.Timestamp) -> None:
+        self._history_end = value
+
+    def _load_history_dates(self) -> None:
+        if self._dates_loaded:
+            return
+        for symbol, item in [*self.asset_obj_dict.items(), (self._currency.ticker, self._currency)]:
+            if getattr(item, "_first_date", None) or getattr(item, "_last_date", None):
+                history = QueryData.get_ror(item.symbol)
+                self._assets_first_dates[symbol] = history.index[0].to_timestamp()
+                self._assets_last_dates[symbol] = history.index[-1].to_timestamp()
+        if hasattr(self, "inflation") and (self._requested_first_date or self._requested_last_date):
+            inflation = QueryData.get_macro_ts(self.inflation, None, None)
+            self._assets_first_dates[self.inflation] = inflation.index[0].to_timestamp()
+            self._assets_last_dates[self.inflation] = inflation.index[-1].to_timestamp()
+        self._assets_first_dates = dict(sorted(self._assets_first_dates.items(), key=lambda pair: pair[1]))
+        self._assets_last_dates = dict(sorted(self._assets_last_dates.items(), key=lambda pair: pair[1]))
+        self._dates_loaded = True
+
+    @property
+    def newest_asset(self) -> str:
+        """Asset or base currency with the latest first return."""
+        return next(key for key in reversed(self.assets_first_dates) if key != getattr(self, "inflation", None))
+
+    @property
+    def eldest_asset(self) -> str:
+        """Asset or base currency with the earliest first return."""
+        return next(key for key in self.assets_first_dates if key != getattr(self, "inflation", None))
+
+    @property
+    def assets_first_dates(self) -> dict[str, pd.Timestamp]:
+        """First available monthly returns, independent of the selected window."""
+        self._load_history_dates()
+        return self._assets_first_dates
+
+    @property
+    def assets_last_dates(self) -> dict[str, pd.Timestamp]:
+        """Last available monthly returns, independent of the selected window."""
+        self._load_history_dates()
+        return self._assets_last_dates
 
     def __iter__(self):
         return iter(self.asset_obj_dict.values())
@@ -312,10 +370,6 @@ class ListMaker(ABC):
         list_first_date = max(x for x in first_date_list if x is not None)
         list_last_date = min(x for x in last_date_list if x is not None)
 
-        # range of last and first dates not limited by AssetList first_date & last_date parameters
-        own_first_dates_sorted: list = sorted(own_first_dates.items(), key=lambda y: y[1])
-        own_last_dates_sorted: list = sorted(own_last_dates.items(), key=lambda y: y[1])
-
         if isinstance(df, pd.Series):
             # required to convert Series to DataFrame for single asset list
             df = df.to_frame()
@@ -324,13 +378,11 @@ class ListMaker(ABC):
         return {
             "first_date": list_first_date,
             "last_date": list_last_date,
-            "newest_asset": own_first_dates_sorted[-1][0],
-            "eldest_asset": own_first_dates_sorted[0][0],
             "names_dict": names,
             "local_names_dict": local_names,
             "currencies_dict": currencies,
-            "own_first_dates_sorted": dict(own_first_dates_sorted),
-            "own_last_dates_sorted": dict(own_last_dates_sorted),
+            "own_first_dates": own_first_dates,
+            "own_last_dates": own_last_dates,
             "ror": df,
         }
 

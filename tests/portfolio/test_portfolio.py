@@ -484,3 +484,36 @@ def test_table_handles_asset_like_member_without_local_name(synthetic_env):
     del pf.asset_obj_dict["IDX.US"].local_name
     table = pf.table
     assert "local name" not in table.columns
+
+
+def test_changing_dates_refreshes_portfolio_and_simulation(pf_ab_monthly: ok.Portfolio) -> None:
+    pf = pf_ab_monthly
+    original = pf.ror
+    pf.first_date = "2020-04"
+    pf.last_date = "2021-09"
+    pd.testing.assert_series_equal(pf.ror, original.iloc[3:-3])
+    pd.testing.assert_series_equal(pf.dcf.mc.ror, pf.ror)
+    pf.first_date = None
+    pd.testing.assert_series_equal(pf.ror, original.iloc[:-3])
+
+
+def test_changing_currency_reloads_fx(pf_ab_monthly: ok.Portfolio) -> None:
+    pf = pf_ab_monthly
+    pf.currency = "EUR"
+    assert pf.currency == pf.currencies["asset list"] == "EUR"
+
+
+def test_extra_cashflow_alias_updates_series(pf_ab_monthly: ok.Portfolio) -> None:
+    strategy = pf_ab_monthly.dcf.cashflow_parameters
+    strategy.extra_cashflow_ts = {"2020-02": 100}
+    assert strategy.time_series_dic == {"2020-02": 100}
+    assert strategy.time_series.loc["2020-02"] == 100
+
+
+def test_failed_date_change_preserves_portfolio(pf_ab_monthly: ok.Portfolio) -> None:
+    pf = pf_ab_monthly
+    original = pf.ror.copy()
+    with pytest.raises(ValueError):
+        pf.last_date = "invalid"
+    assert pf.last_date == pd.Timestamp("2021-12")
+    pd.testing.assert_series_equal(pf.ror, original)
