@@ -392,3 +392,26 @@ def test_single_mdp_preserves_solver_failure(ef_three: ok.EfficientFrontierSingl
     mocker.patch("okama.frontier.single_period.minimize", return_value=OptimizeResult(success=False))
     with pytest.raises(RuntimeError, match="No solutions were found"):
         ef_three.get_most_diversified_portfolio()
+
+
+@pytest.mark.parametrize(("months", "size"), [(252, 3), (600, 32)])
+def test_ef_points_share_statistics_and_match_frozen_solver(months: int, size: int, mocker: MockerFixture) -> None:
+    from analytics.benchmark_calendar_batching import Currency, returns_frame
+    from tests.helpers.factories import FakeAsset
+    from tests.helpers.optimizer_reference import ScalarOptimizer
+
+    mocker.patch("okama.asset.Asset", Currency)
+    frame = returns_frame(months, size)
+    assets = [FakeAsset(c, frame[c]) for c in frame]
+    current = ok.EfficientFrontierSingle(assets, inflation=False, n_points=20)
+    original = ScalarOptimizer(assets, inflation=False, n_points=20)
+    expected = original.ef_points
+    # Endpoint solves each evaluate risk once. Count the 20-point loop separately.
+    targets = current.mean_return_range
+    mocker.patch.object(type(current), "mean_return_range", new_callable=mocker.PropertyMock, return_value=targets)
+    covariance = mocker.spy(current.assets_ror, "cov")
+    means = mocker.spy(current.assets_ror, "mean")
+    actual = current.ef_points
+    assert (covariance.call_count, means.call_count) == (1, 1)
+    assert actual.shape == (20, size + 3)
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
