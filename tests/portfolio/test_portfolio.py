@@ -6,6 +6,7 @@ import pytest
 from urllib.parse import parse_qs, urlparse
 
 import okama as ok
+from tests.helpers.factories import FakeCurrencyAsset
 
 # Note: These tests use the global synthetic_env fixture defined in tests/conftest.py
 # which patches asset loading and the currency Asset to avoid any external API calls.
@@ -489,17 +490,30 @@ def test_table_handles_asset_like_member_without_local_name(synthetic_env):
 def test_changing_dates_refreshes_portfolio_and_simulation(pf_ab_monthly: ok.Portfolio) -> None:
     pf = pf_ab_monthly
     original = pf.ror
+    pf.dcf.set_mc_parameters(period=1, mc_number=3, seed=7)
+    assert pf.dcf.mc.monte_carlo_returns_ts.index[0] == pd.Period("2021-12")
     pf.first_date = "2020-04"
     pf.last_date = "2021-09"
+    assert pf.dcf.mc.monte_carlo_returns_ts.index[0] == pd.Period("2021-09")
     pd.testing.assert_series_equal(pf.ror, original.iloc[3:-3])
     pd.testing.assert_series_equal(pf.dcf.mc.ror, pf.ror)
     pf.first_date = None
     pd.testing.assert_series_equal(pf.ror, original.iloc[:-3])
 
 
-def test_changing_currency_reloads_fx(pf_ab_monthly: ok.Portfolio) -> None:
+def test_changing_currency_reloads_fx(pf_ab_monthly: ok.Portfolio, synthetic_env: dict) -> None:
+    def currency(symbol: str, first_date: str | None = None, last_date: str | None = None) -> FakeCurrencyAsset:
+        fx = FakeCurrencyAsset(symbol, first_date, last_date)
+        if symbol == "USDEUR.FX":
+            fx.ror[:] = 0.01
+        return fx
+
     pf = pf_ab_monthly
+    original = pf.ror.copy()
+    synthetic_env["m_currency_asset"].side_effect = currency
     pf.currency = "EUR"
+    np.testing.assert_allclose(pf.ror, (1 + original) * 1.01 - 1)
+    pd.testing.assert_series_equal(pf.dcf.mc.ror, pf.ror)
     assert pf.currency == pf.currencies["asset list"] == "EUR"
 
 
