@@ -20,56 +20,31 @@ from okama.asset_list import AssetList
 
 class Portfolio(make_asset_list.ListMaker):
     """
-    Investment portfolio.
+    Investment portfolio with target weights and a rebalancing strategy.
 
-    An investment portfolio is a type of financial asset (same as stocks, ETFs, mutual funds, currencies, etc.).
-    The arguments are similar to `AssetList`, but `Portfolio` additionally has:
-
-    - `weights`
-    - `rebalancing_strategy`
-    - `symbol`
-
-    Portfolio is defined by the investment strategy, which includes:
-
-    - asset allocation (financial assets and their proportions in the portfolio)
-    - the rebalancing strategy (`rebalancing_strategy` parameter)
-
-    Rebalancing is the action of bringing the portfolio that has deviated away from the original target asset
-    allocation back into line. After rebalancing, the portfolio assets have the original weights.
+    Assign to first_date, last_date or currency (alias ccy) to reload returns.
+    Set either date to None to restore the available bound. Weights, rebalancing
+    and configured cash flows are preserved. Amounts stay in the same numeric units.
 
     Parameters
     ----------
     assets : list, default None
-        List of assets. Could include tickers or asset-like objects (`Asset`, `Portfolio`).
-        If None, a single-asset list with a default ticker is used.
+        Tickers or asset-like objects (Asset or Portfolio). Defaults to the configured ticker.
     first_date : str, default None
-        First date of monthly return time series.
-        If None, the first date is calculated automatically as the oldest available date for the listed assets.
+        First month of returns. Defaults to the earliest common month.
     last_date : str, default None
-        Last date of monthly return time series.
-        If None, the last date is calculated automatically as the newest available date for the listed assets.
+        Last month of returns. Defaults to the latest common month.
     ccy : str, default 'USD'
-        Base currency for the list of assets. All risk metrics and returns are adjusted to the base currency.
+        Base currency for returns and risk metrics.
     inflation : bool, default True
-        Defines whether to take inflation data into account in the calculations.
-        Including inflation could limit available data (`first_date`, `last_date`)
-        as the inflation data is usually published with a one-month delay.
-        With `inflation=False`, some properties like real return are not available.
+        Include inflation for real returns. Publication delays may shorten the history.
     weights : list of float, default None
-        List of asset weights.
-        The weight of an asset is the percent of an investment portfolio that corresponds to the asset.
-        If None, an equally weighted portfolio is created (all weights are equal).
+        Target asset proportions. Defaults to equal weights.
     rebalancing_strategy : Rebalance, default Rebalance(period="month")
-        Rebalancing strategy for an investment portfolio. The strategy is defined by:
-
-        - period (rebalancing frequency): predetermined time intervals when the investor rebalances the portfolio.
-          If "none", asset weights are not rebalanced.
-        - abs_deviation: the absolute deviation allowed for the asset weights in the portfolio.
-        - rel_deviation: the relative deviation allowed for the asset weights in the portfolio.
+        Restore target weights at the specified frequency or deviation limits
+        (abs_deviation and rel_deviation). Use period="none" for no rebalancing.
     symbol : str, default None
-        Text symbol of portfolio. It is similar to tickers but have a namespace information.
-        Portfolio symbol must end with .PF (all_weather_portfolio.PF).
-        If None, a random symbol is generated (portfolio_7802.PF).
+        Portfolio identifier ending in .PF, generated randomly if omitted.
     """
 
     def __init__(
@@ -128,7 +103,30 @@ class Portfolio(make_asset_list.ListMaker):
         except AttributeError:
             pass
 
-    # todo: add setters for dates and ccy
+    def _reload_history(self, first_date: str | None, last_date: str | None, ccy: str) -> None:
+        # Load before replacing state so failed requests leave the portfolio intact.
+        history = AssetList(
+            self._assets, first_date=first_date, last_date=last_date, ccy=ccy, inflation=hasattr(self, "inflation")
+        )
+        self.__dict__.update(vars(history))
+        self.__dict__.pop("_dividend_padding", None)
+        self._clear_cache()
+        self.dcf.mc._clear_cf_cache()
+        self.dcf.mc.ror = self.ror
+
+    @make_asset_list.ListMaker.first_date.setter
+    def first_date(self, value: str | None) -> None:
+        self._reload_history(value, self._requested_last_date, self.currency)
+
+    @make_asset_list.ListMaker.last_date.setter
+    def last_date(self, value: str | None) -> None:
+        self._reload_history(self._requested_first_date, value, self.currency)
+
+    @make_asset_list.ListMaker.currency.setter
+    def currency(self, value: str) -> None:
+        self._reload_history(self._requested_first_date, self._requested_last_date, value)
+
+    ccy = currency
 
     @property
     def weights(self) -> list | tuple:

@@ -122,9 +122,8 @@ class CashFlow:
     @property
     def time_series_dic(self) -> dict:
         """
-        Cash flow time series in form of dictionary.
-
-        Negative number corresponds to withdrawals, positive number corresponds to contributions.
+        Extra cash flows by date, also available as extra_cashflow_ts.
+        Use negative amounts for withdrawals and positive amounts for contributions.
         In a FinPlan, keys are matched against the owning stage's month index for
         the selected forecast or historical backtest calendar; they are not merged
         into the plan's index. Use dates within that stage's calculation window.
@@ -137,7 +136,7 @@ class CashFlow:
         >>> # create simple dictionary with cash flow amounts and dates
         >>> d = {"2018-02": 2_000, "2024-03": -4_000}
         >>> ts = ok.TimeSeriesStrategy(pf)  # create TimeSeresStrategy linked to the portfolio
-        >>> ts.time_series_dic = d  # use the dictionary to set cash flow
+        >>> ts.extra_cashflow_ts = d  # set dated withdrawals and contributions
         >>> ts.initial_investment = 1_000  # add initial investments size (optional)
         >>> # Assign the strategy to Portfolio
         >>> pf.dcf.cashflow_parameters = ts
@@ -145,7 +144,6 @@ class CashFlow:
         >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
         >>> plt.show()
         """
-        # TODO: rename to extra_cashflow_ts
         return self._time_series_dic
 
     @time_series_dic.setter
@@ -156,6 +154,8 @@ class CashFlow:
         else:
             raise TypeError("time_series_dic must be a dictionary.")
         self._make_series_from_dic()
+
+    extra_cashflow_ts = time_series_dic
 
     def _make_series_from_dic(self):
         """

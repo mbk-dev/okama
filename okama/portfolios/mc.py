@@ -191,11 +191,10 @@ class MonteCarlo:
     >>> ind.amount = -1_500
     >>> ind.indexation = "inflation"
     >>> pf.dcf.cashflow_parameters = ind
-    >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
+    >>> pf.dcf.monte_carlo_wealth(discounting="fv", include_negative_values=False).plot()
     >>> plt.show()
     """
 
-    # TODO: Change example
     def __init__(
         self,
         parent: dcf.PortfolioDCF,

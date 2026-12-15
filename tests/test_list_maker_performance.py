@@ -488,3 +488,10 @@ def test_ready_asset_returns_are_read_once_during_validation(mocker: MockerFixtu
     returns.return_value = make_asset().ror
     make_asset_list.ListMaker._get_asset_obj_dict([ReadyAsset(), make_asset("B.US")])
     returns.assert_called_once_with()
+
+
+def test_portfolio_dividend_calendar_follows_history_reload(synthetic_env: dict) -> None:
+    portfolio = ok.Portfolio(["A.US", "B.US"], inflation=False)
+    original = portfolio._get_assets_dividends()
+    portfolio.first_date = "2020-04"
+    pd.testing.assert_frame_equal(portfolio._get_assets_dividends(), original.loc["2020-04":])
