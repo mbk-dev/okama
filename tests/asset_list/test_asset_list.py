@@ -471,3 +471,17 @@ def test_asset_dates_retain_full_api_history(mocker: MockerFixture) -> None:
     assert al.assets_last_dates["A.US"] == pd.Timestamp("2022-12")
     assert len(al.assets_ror) == 24
     assert al.assets_first_dates["USD.INFL"] == pd.Timestamp("2000-01")
+
+
+def test_rolling_alpha_excludes_older_returns(synthetic_env: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    al.assets_ror["A.US"] = al.assets_ror["IDX.US"] + ([0.01] * 12 + [-0.01] * 12)
+    result = al.index_alpha(rolling_window=12)
+    assert result.iloc[0, 0] == pytest.approx(0.12)
+    assert result.iloc[-1, 0] == pytest.approx(-0.12)
+
+
+def test_index_alpha_undefined_for_constant_benchmark(synthetic_env: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    al.assets_ror["IDX.US"] = 0.0
+    assert al.index_alpha()["A.US"].isna().all()
