@@ -531,3 +531,37 @@ def test_failed_date_change_preserves_portfolio(pf_ab_monthly: ok.Portfolio) -> 
         pf.last_date = "invalid"
     assert pf.last_date == pd.Timestamp("2021-12")
     pd.testing.assert_series_equal(pf.ror, original)
+
+
+@pytest.mark.parametrize(
+    ("attribute", "value"),
+    [("first_date", "2020-03"), ("last_date", "2021-10"), ("ccy", "EUR"), ("last_date", "invalid")],
+)
+def test_history_change_preserves_portfolio_settings(synthetic_env: dict, attribute: str, value: str) -> None:
+    pf = ok.Portfolio(
+        ["A.US", "B.US"],
+        weights=[0.3, 0.7],
+        rebalancing_strategy=ok.Rebalance(period="year"),
+        symbol="custom.PF",
+        inflation=False,
+    )
+    pf.dcf.discount_rate = 0.07
+    pf.dcf.cashflow_parameters.initial_investment = 12_000
+    pf.dcf.cashflow_parameters.amount = -500
+    pf.dcf.set_mc_parameters(period=1, mc_number=5, seed=42)
+
+    if value == "invalid":
+        with pytest.raises(ValueError):
+            setattr(pf, attribute, value)
+    else:
+        setattr(pf, attribute, value)
+        assert getattr(pf, attribute) == (value if attribute == "ccy" else pd.Timestamp(value))
+
+    assert pf.weights == [0.3, 0.7]
+    assert pf.rebalancing_strategy.period == "year"
+    assert pf.symbol == "custom.PF"
+    assert pf.dcf.discount_rate == 0.07
+    assert pf.dcf.cashflow_parameters.initial_investment == 12_000
+    assert pf.dcf.cashflow_parameters.amount == -500
+    assert pf.dcf.mc.mc_number == 5
+    assert pf.dcf.mc.seed == 42
