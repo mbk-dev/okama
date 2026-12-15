@@ -7,7 +7,7 @@ Here are some guidelines for contributing.
 Please refer to the [RoadMap](https://github.com/mbk-dev/okama/blob/master/README.md#roadmap) for a list of areas where _okama_ could benefit
 from. In addition, the following is always welcome:
 
-- Report bugs using [Issues](https://github.com/mbk-dev/okama/issues)
+- Read [how to report a bug](#bugsissues) and [open a bug report](https://github.com/mbk-dev/okama/issues/new/choose)
 - Request new functionality and enhancement in [Discussions](https://github.com/mbk-dev/okama/discussions)
 - Improve performance of existing code
 - Help us to write tests. If you learn about quantitative finance and/or unit testing in python it's a good place to start. Test coverage of _okama_ could be verified at [Coveralls](https://coveralls.io/github/mbk-dev/okama?branch=dev).
@@ -112,12 +112,39 @@ If you have any questions related to the project, it is probably easiest to ask 
 
 ## Bugs/issues
 
-If you find any bugs, feel free to [raise an issue](https://github.com/mbk-dev/okama/issues) include as many details as possible and follow the following guidelines:
+**Suspected security vulnerability?** Please keep the details out of public
+issues and discussions. Contact the project author privately using the email
+listed in [pyproject.toml](pyproject.toml).
 
-- Descriptive title so that other users can see the existing issues
-- Operating system, python version, and python distribution (optional)
-- _okama_ version you are using
-- Minimal example for reproducing the issue
-- What you expected to happen
-- What actually happened
-- error messages if applicable
+[Search open and closed issues](https://github.com/mbk-dev/okama/issues?q=is%3Aissue)
+before filing a report. If someone has already reported the same bug, add any
+new details there. Use [Discussions](https://github.com/mbk-dev/okama/discussions)
+for usage questions and feature ideas.
+
+[Open a bug report](https://github.com/mbk-dev/okama/issues/new/choose) for each
+distinct problem. Reports are public. Replace private holdings with sample data
+and remove credentials, account identifiers and personal details from logs.
+
+- **Title.** Name the affected operation and the symptom. For example,
+  `Portfolio.drawdowns returns zero after a first-month loss`.
+- **Steps to reproduce.** Share the smallest example someone else can run,
+  including imports and sample inputs. If the result depends on market data,
+  include the symbols, currency and date range. For simulations, include the
+  random seed if known. If the problem occurs during installation, share the
+  command instead.
+- **Actual result.** Paste the relevant output or traceback as text. For an
+  intermittent problem, say how often it happens.
+- **Expected result (Definition of Done).** Describe how someone can tell the
+  bug is fixed using your example. Give a value, a tolerance or an observable
+  outcome. A short sentence is enough. You do not need to propose a fix or
+  write a test.
+- **Environment.** Include the okama and Python versions and operating system.
+  Mention relevant dependencies such as pandas or NumPy and the last working
+  version if you know it.
+
+### Example of a checkable outcome
+
+With an opening value of 100, a 25% loss in the first month and a flat second
+month, the portfolio is worth 75 at both month ends. In this example, the observed drawdowns
+are `[0.0, 0.0]`. The fix is complete when `Portfolio.drawdowns`
+returns `[-0.25, -0.25]` for those two months, with no extra row.
