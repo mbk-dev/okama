@@ -172,7 +172,8 @@ def test_real_drawdowns_match_inflation_adjusted_returns(pf_ab_inflation):
     # Expected: drawdowns of the wealth index built from inflation-adjusted returns
     real_ror = (1.0 + pf.ror).divide(1.0 + pf.inflation_ts, axis=0) - 1.0
     wealth = 1000.0 * (1.0 + real_ror).cumprod()
-    expected = (wealth - wealth.cummax()) / wealth.cummax()
+    peaks = wealth.cummax().clip(lower=1000.0)
+    expected = (wealth - peaks) / peaks
     assert np.allclose(dd_real.values, expected.values)
     # Synthetic inflation is positive: real drawdowns are deeper than nominal ones
     assert dd_real.min() < pf.drawdowns.min()
