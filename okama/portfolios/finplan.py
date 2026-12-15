@@ -587,17 +587,9 @@ class FinPlan:
             One annualized effective IRR per scenario; NaN where the cash flow
             has no sign change.
         """
-        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
+        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=True)
         cash_flow = self.monte_carlo_cash_flow(discounting="fv", remove_if_wealth_index_negative=False)
-        # Zero a scenario's cash flow once its (floored) wealth is depleted.
-        cash_flow = cash_flow.where(wealth.reindex(cash_flow.index) != 0, 0.0)
-        terminal = wealth.iloc[-1]
-        n_months, n_paths = cash_flow.shape
-        flows = np.empty((n_months + 1, n_paths), dtype=float)
-        flows[0, :] = -self.initial_investment
-        flows[1:, :] = -cash_flow.to_numpy()
-        flows[-1, :] += terminal.reindex(cash_flow.columns).to_numpy()
-        irr = dcf_calculations.irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)
+        irr = dcf_calculations.irr_from_wealth(wealth, cash_flow, self.initial_investment)
         return pd.Series(irr, index=cash_flow.columns, name="monte_carlo_irr")
 
     def probability_of_success(self, threshold: float = 0) -> float:

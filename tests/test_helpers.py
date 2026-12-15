@@ -262,3 +262,30 @@ def test_tracking_error_keeps_rows_when_one_column_has_shorter_history():
     # ...even though LATE.US is still NaN there
     assert result["LATE.US"].iloc[:6].isna().all()
     assert result["FUND.US"].iloc[:6].notna().all()
+
+
+def test_drawdowns_include_opening_peak_until_recovery() -> None:
+    returns = pd.Series([-0.25, 0.2, 0.5, -0.1])
+    assert_allclose(helpers.Frame.get_drawdowns(returns), [-0.25, -0.1, 0, -0.1])
+
+
+def test_survival_threshold_uses_effective_annual_discounting() -> None:
+    dates = pd.period_range("2020-01", periods=3, freq="M")
+    wealth = pd.Series([100, 50.49, 49], index=dates)
+    expected = dates[2].to_timestamp(freq="M")
+    assert helpers.Frame.get_survival_date(wealth, 0.12, 0.5) == expected
+    assert helpers.Frame.get_survival_date(wealth.to_frame(), 0.12, 0.5).iloc[0] == expected
+
+
+@pytest.mark.parametrize(("threshold", "month"), [(0.5, 209), (0.3, 360)])
+def test_survival_date_over_thirty_years(threshold: float, month: int) -> None:
+    dates = pd.period_range("2000-01", periods=361, freq="M")
+    # Earn 5% annually and withdraw 4% of each month's opening balance per year.
+    growth = 1.05 ** (1 / 12) - 0.04 / 12
+    wealth = pd.Series(1_000_000 * growth ** np.arange(len(dates)), index=dates)
+    expected = dates[month].to_timestamp(freq="M")
+    assert helpers.Frame.get_survival_date(wealth, 0.05, threshold) == expected
+    assert helpers.Frame.get_survival_date(wealth.to_frame(), 0.05, threshold).iloc[0] == expected
+    if threshold == 0.3:
+        # The final date is the fallback when the threshold is never reached.
+        assert wealth.iloc[-1] / 1.05**30 > 300_000
