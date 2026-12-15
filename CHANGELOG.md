@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   information ratio. Both methods use the first asset as the benchmark and
   support expanding and rolling windows of at least 12 months
   ([#198](https://github.com/mbk-dev/okama/issues/198)).
+- `Portfolio` reloads returns when you change `first_date`, `last_date` or
+  `currency` (also available as `ccy`).
+- `CashFlow.extra_cashflow_ts` provides an alias for `CashFlow.time_series_dic`.
 
 ### Fixed
 
