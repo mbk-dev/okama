@@ -315,3 +315,42 @@ def test_mdp_prepares_asset_statistics_once(ef_three: ok.EfficientFrontierSingle
     std = mocker.spy(ror, "std")
     ef_three.get_most_diversified_portfolio(target_return=target, monthly_return=True)
     assert (mean.call_count, std.call_count) == (1, 1)
+
+
+def test_frontier_prepares_covariance_once_per_table(
+    ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture
+) -> None:
+    # Isolate the point loop from the two independent endpoint optimizations.
+    targets = ef_three.mean_return_range
+    mocker.patch.object(type(ef_three), "mean_return_range", new_callable=mocker.PropertyMock, return_value=targets)
+    covariance = mocker.spy(ef_three.assets_ror, "cov")
+    table = ef_three.ef_points
+    assert covariance.call_count == 1
+    assert ef_three.ef_points is table
+    ef_three.bounds = ef_three.bounds
+    assert ef_three.ef_points is not table
+    assert covariance.call_count == 2
+
+
+def test_frontier_respects_custom_minimizer(synthetic_env: object) -> None:
+    class CustomFrontier(ok.EfficientFrontierSingle):
+        def minimize_risk(self, target_return: float, monthly_return: bool = False, tolerance: float = 1e-8) -> dict:
+            return {**super().minimize_risk(target_return, monthly_return, tolerance), "custom": True}
+
+    frontier = CustomFrontier(["IDX.US", "A.US", "B.US"], inflation=False, n_points=4)
+    assert frontier.ef_points["custom"].all()
+
+
+def test_frontier_failed_build_recomputes_after_input_changes(
+    ef_three: ok.EfficientFrontierSingle, mocker: MockerFixture
+) -> None:
+    fail = mocker.patch.object(ef_three, "_minimize_monthly_risk", side_effect=RuntimeError("failed"))
+    with pytest.raises(RuntimeError, match="failed"):
+        _ = ef_three.ef_points
+    mocker.stop(fail)
+    ef_three._assets_ror = ef_three.assets_ror.iloc[:, ::-1].copy()
+    ef_three._assets_ror.iloc[0, 0] += 0.01
+    ef_three.bounds = ((0.0, 0.8), (0.0, 1.0), (0.0, 1.0))
+    expected = [ef_three.minimize_risk(x, monthly_return=True) for x in ef_three.mean_return_range]
+    actual = ef_three.ef_points
+    pd.testing.assert_frame_equal(actual, pd.DataFrame(expected)[actual.columns], check_exact=True)
