@@ -305,3 +305,12 @@ def test_frontier_ctor_ticker_names_default(synthetic_env):
     assert ef._labels_mode == "ticker"  # default ticker_names=True
     ef2 = ok.EfficientFrontierSingle(["IDX.US", "A.US", "B.US"], inflation=False, n_points=3, ticker_names=False)
     assert ef2._labels_mode == "name"
+
+
+def test_mdp_prepares_asset_statistics_once(ef_three: ok.EfficientFrontierSingle, mocker) -> None:
+    ror = ef_three.assets_ror
+    target = float(ror.mean().mean())
+    mean = mocker.spy(ror, "mean")
+    std = mocker.spy(ror, "std")
+    ef_three.get_most_diversified_portfolio(target_return=target, monthly_return=True)
+    assert (mean.call_count, std.call_count) == (1, 1)

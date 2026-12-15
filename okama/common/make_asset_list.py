@@ -264,13 +264,14 @@ class ListMaker(ABC):
         input_last_date = pd.to_datetime(last_date) if last_date else None
 
         # Collect all rate of return series first, then concatenate once (more efficient)
+        fx_cache: dict[tuple[str, pd.Timestamp, pd.Timestamp], asset.Asset] = {}
         ror_series_list: list[pd.Series] = []
         for asset_item in self.asset_obj_dict.values():
             # get asset own first and last dates
             asset_own_first_date = asset_item.first_date
             asset_own_last_date = asset_item.last_date
 
-            ror_series = self._make_ror(asset_item, base_currency_ticker)
+            ror_series = self._make_ror(asset_item, base_currency_ticker, fx_cache)
             if ror_series.empty:
                 raise ShortPeriodLengthError(f"No monthly returns in {base_currency_ticker} for {asset_item.symbol}.")
             ror_series_list.append(ror_series)
@@ -333,7 +334,12 @@ class ListMaker(ABC):
             "ror": df,
         }
 
-    def _make_ror(self, list_asset: asset.Asset, base_currency_name: str) -> pd.Series:
+    def _make_ror(
+        self,
+        list_asset: asset.Asset,
+        base_currency_name: str,
+        fx_cache: dict[tuple[str, pd.Timestamp, pd.Timestamp], asset.Asset],
+    ) -> pd.Series:
         """
         Make asset rate of return time series.
 
@@ -343,6 +349,8 @@ class ListMaker(ABC):
             Asset object.
         base_currency_name : str
             Name of the base currency.
+        fx_cache : dict
+            Exchange rates for identical windows within this construction.
 
         Returns
         -------
@@ -353,16 +361,16 @@ class ListMaker(ABC):
         if asset_currency_name == base_currency_name:
             ror = list_asset.ror
         else:
-            try:
-                asset_currency = asset.Asset(
-                    symbol=f"{asset_currency_name}{base_currency_name}.FX",
-                    first_date=list_asset.first_date,
-                    last_date=list_asset.last_date,
-                )
-            except SymbolNotFoundError as error:
-                error.asset_symbol = list_asset.symbol
-                error.target_currency = base_currency_name
-                raise
+            symbol = f"{asset_currency_name}{base_currency_name}.FX"
+            key = (symbol, list_asset.first_date, list_asset.last_date)
+            if key not in fx_cache:
+                try:
+                    fx_cache[key] = asset.Asset(symbol=symbol, first_date=key[1], last_date=key[2])
+                except SymbolNotFoundError as error:
+                    error.asset_symbol = list_asset.symbol
+                    error.target_currency = base_currency_name
+                    raise
+            asset_currency = fx_cache[key]
             ror = self._adjust_ror_to_currency(returns=list_asset.ror, asset_currency=asset_currency)
         return ror
 

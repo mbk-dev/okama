@@ -285,3 +285,25 @@ def test_scalar_dividend_yield_keeps_month_windows_without_nanosecond_warning():
         actual = make_asset_list.ListMaker._get_ltm_dividend_yield(dividends, prices)
     expected = pd.Series([min(i, 12) / 100.0 for i in range(1, 16)], index=index)
     pd.testing.assert_series_equal(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_fx_reuse_is_local_to_one_list_and_exact_window(mocker) -> None:
+    assets = [make_asset(f"A{i}.US") for i in range(16)]
+    for item in assets:
+        item.currency = "EUR"
+    load = mocker.patch("okama.asset.Asset", side_effect=FakeCurrencyAsset)
+    for _ in range(2):
+        result = ok.AssetList(assets, ccy="USD", inflation=False)
+        assert list(result.assets_ror) == [a.symbol for a in assets]
+        assert (result.assets_ror == 0).all().all()
+    assert sum(c.kwargs.get("symbol") == "EURUSD.FX" for c in load.call_args_list) == 2
+
+
+def test_fx_reuse_separates_different_currencies_and_dates(mocker) -> None:
+    assets = [make_asset("A.US"), make_asset("B.US", 25), make_asset("C.US")]
+    for item, currency in zip(assets, ["EUR", "EUR", "GBP"], strict=True):
+        item.currency = currency
+    load = mocker.patch("okama.asset.Asset", side_effect=FakeCurrencyAsset)
+    ok.AssetList(assets, ccy="USD", inflation=False)
+    pairs = [c.kwargs.get("symbol") for c in load.call_args_list]
+    assert (pairs.count("EURUSD.FX"), pairs.count("GBPUSD.FX")) == (2, 1)

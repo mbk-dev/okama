@@ -477,16 +477,15 @@ class EfficientFrontierSingle(asset_list.AssetList):
         n = self.assets_ror.shape[1]
         init_guess = np.repeat(1 / n, n)
 
-        def objective_function(w):
-            # Diversification Ratio
-            assets_risk = ror.std()
-            assets_mean_return = self.assets_ror.mean()
-            assets_annualized_risk = helpers.Float.annualize_risk(assets_risk, assets_mean_return)
+        assets_mean_return = ror.mean()
+        assets_annualized_risk = helpers.Float.annualize_risk(ror.std(), assets_mean_return)
+
+        def objective_function(w: np.ndarray) -> float:
             weights = np.asarray(w)
             assets_sigma_weighted_sum = weights.T @ assets_annualized_risk
 
             portfolio_ror = helpers.Frame.get_portfolio_return_ts(w, ror)
-            portfolio_mean_return_monthly = helpers.Frame.get_portfolio_mean_return(w, ror)
+            portfolio_mean_return_monthly = weights.T @ assets_mean_return
             portfolio_risk_monthly = portfolio_ror.std()
 
             objective_function.annual_risk = helpers.Float.annualize_risk(
@@ -499,7 +498,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
         weights_sum_to_1 = {"type": "eq", "fun": lambda weights: np.sum(weights) - 1}
         return_is_target = {
             "type": "eq",
-            "fun": lambda weights: target_return - helpers.Frame.get_portfolio_mean_return(weights, ror),
+            "fun": lambda weights: target_return - weights.T @ assets_mean_return,
         }
         constraints = (weights_sum_to_1,) if target_return is None else (weights_sum_to_1, return_is_target)
 

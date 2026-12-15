@@ -1,10 +1,18 @@
 from io import StringIO
 import json
+import re
 
 import pandas as pd
 import numpy as np
 
 from okama.api import api_methods, namespaces
+
+
+# Only plain two-column API histories qualify. Keep unusual CSV on the original parser.
+_NUMERIC_HISTORY = re.compile(
+    r"[^,\r\n\"\x00]*,[^,\r\n\"\x00]+\r?\n"
+    r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2},[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?:\r?\n|\Z))+"
+)
 
 
 class QueryData:
@@ -27,7 +35,7 @@ class QueryData:
             dayfirst=False,
             date_format="mixed",
             dtype={1: np.float64},
-            engine="python",
+            engine="c" if _NUMERIC_HISTORY.fullmatch(csv_input) else "python",
         )
         if not ts.empty:
             ts.index = ts.index.to_period(period.upper())

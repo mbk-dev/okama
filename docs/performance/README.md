@@ -2,6 +2,7 @@
 
 These reports describe implementation stages for issue 127 and the follow-up performance audit. Each report states its own measurement protocol, tested source digests and limitations; timings from different stages are separate experiments. Individual reports record the local delivery status at their measurement date. Integration targets the `dev` branch. Historical measurements used Poetry/Python 3.11; the current `dev` environment uses uv, so reproduction commands should use `uv run` after syncing the required groups. Different dependency versions can change timings.
 
+- [Library workflow inventory and follow-up measurements](library-wave.md): offline baseline for issue 174.
 - [Consolidated delivered results and capacity planning](acceleration-summary.md): measured before/after figures, delivery provenance and consumer-limit caveats.
 - [Multi-period pairwise implementation](pair-frontier-acceleration.md): shared optimizer preparation and fresh-input repeat-plot reuse, measured after the audit.
 - [Pairwise frontier audit](pair-frontier-audit.md): single-period gains, remaining multi-period bottleneck and a proposed next step.
@@ -18,4 +19,4 @@ These reports describe implementation stages for issue 127 and the follow-up per
 
 The benchmark scripts are in `analytics/`. Ordinary financial behavior is compared to original scalar implementations; unsupported and numerically exceptional inputs retain the original paths. Exact coverage and numerical tolerances are documented in each report.
 
-Still outside the implemented stages: most-diversified objective preparation, CSV parser changes, currency time-series coverage reuse and persistent caches. No GPU/JIT dependency or global runtime configuration is introduced.
+The follow-up inventory tracks single-period MDP preparation, guarded CSV parsing and exact-window FX reuse. Cross-operation history caching remains experimental. No GPU/JIT dependency or global runtime configuration is introduced.
