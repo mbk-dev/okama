@@ -618,10 +618,8 @@ class PortfolioDCF:
             self._mc_results_state = None
             return
         if state != self._mc_results_state or self._monte_carlo_wealth_fv.empty or self._monte_carlo_cash_flow_fv.empty:
-            self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv = (
-                dcf_calculations.get_monte_carlo_cashflow_outputs(
-                    self.mc.monte_carlo_returns_ts, parameters, self.discount_rate
-                )
+            self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv = dcf_calculations._cashflow_outputs(
+                self.mc.monte_carlo_returns_ts, parameters, self.discount_rate, compact_flows=True
             )
             self._mc_results_state = state
 

@@ -47,3 +47,14 @@ def test_csv_matches_original_engine(csv: str, period: str) -> None:
             pd.testing.assert_series_equal(result, expected, check_exact=True)
         else:
             pd.testing.assert_frame_equal(result, expected, check_exact=True)
+
+
+def test_csv_integer_negative_zero_preserves_original_sign() -> None:
+    result = QueryData.csv_to_series("Date,X\n2020-01-01,-0\n", "M")
+    assert not np.signbit(result.iloc[0])
+
+
+def test_csv_long_integers_keep_python_precision_on_supported_pandas(mocker: MockerFixture) -> None:
+    reader = mocker.spy(pd, "read_csv")
+    QueryData.csv_to_series("Date,X\n2020-01-01,999999999999999999\n", "M")
+    assert reader.call_args.kwargs["engine"] == "python"

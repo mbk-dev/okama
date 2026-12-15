@@ -683,8 +683,19 @@ def get_monte_carlo_cashflow_outputs(
     cashflow_parameters: cf.CashFlow,
     discount_rate: float,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Wrap both owned engine outputs without running the recurrence twice."""
-    wealth, cash = _simulate_paths_mc(ror, cashflow_parameters, discount_rate, compact_flows=True)
+    """Return independently writable wealth and cash-flow tables."""
+    return _cashflow_outputs(ror, cashflow_parameters, discount_rate, compact_flows=False)
+
+
+def _cashflow_outputs(
+    ror: pd.DataFrame,
+    cashflow_parameters: cf.CashFlow,
+    discount_rate: float,
+    *,
+    compact_flows: bool,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Only internal caches may retain a read-only broadcast view."""
+    wealth, cash = _simulate_paths_mc(ror, cashflow_parameters, discount_rate, compact_flows=compact_flows)
     data = np.vstack([np.full((1, ror.shape[1]), cashflow_parameters.initial_investment), wealth])
     return (
         pd.DataFrame(data, index=ror.index.insert(0, ror.index[0] - 1), columns=ror.columns, copy=False),

@@ -399,3 +399,12 @@ def test_fixed_mc_flows_share_one_internal_column_but_return_independent_copies(
     original = flows.copy()
     flows.iloc[0, 0] += 42
     pd.testing.assert_frame_equal(dcf.monte_carlo_cash_flow("fv", False), original, check_exact=True)
+
+
+def test_direct_cashflow_helper_returns_writable_independent_paths(dcf) -> None:
+    _, flows = calc.get_monte_carlo_cashflow_outputs(
+        dcf.mc.monte_carlo_returns_ts, dcf.cashflow_parameters, dcf.discount_rate
+    )
+    neighbor = flows.iat[0, 1]
+    flows.iat[0, 0] = 22.0
+    assert flows.iat[0, 1] == neighbor

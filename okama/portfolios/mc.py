@@ -116,7 +116,8 @@ def generate_returns_ts(
         case "norm":
             random_returns = rng.normal(parameters[0], parameters[1], (n_rows, n_paths))
         case "lognorm" | "t" if (
-            isinstance(rng, np.random.Generator)
+            type(rng) is np.random.Generator
+            and type(n_paths) is int
             and parameters[0] > 0
             and parameters[2] > 0
             and np.isfinite(parameters).all()

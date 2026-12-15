@@ -63,3 +63,26 @@ def test_draw_preserves_scipy_stream_without_frozen_distribution(
     np.testing.assert_array_equal(actual, expected)
     assert expected_rng.random() == actual_rng.random()
     assert constructor.call_count == 0
+
+
+@pytest.mark.parametrize("distribution", ["t", "lognorm"])
+def test_boolean_path_count_retains_scipy_behavior(distribution: str) -> None:
+    index = pd.period_range("2020-01", periods=2, freq="M")
+    result = mc.generate_returns_ts(
+        pd.Series(dtype=float), distribution, (1.0, -1.0, 1.0), True, index, np.random.default_rng(1)
+    )
+    assert result.shape == (2, 1)
+
+
+def test_custom_generator_keeps_ownership_of_its_sample() -> None:
+    class CustomGenerator(np.random.Generator):
+        def standard_normal(self, size: tuple, **kwargs: object) -> np.ndarray:
+            sample = np.ones(size)
+            sample.flags.writeable = False
+            return sample
+
+    index = pd.period_range("2020-01", periods=2, freq="M")
+    result = mc.generate_returns_ts(
+        pd.Series(dtype=float), "lognorm", (1.0, -1.0, 1.0), 1, index, CustomGenerator(np.random.PCG64(1))
+    )
+    np.testing.assert_array_equal(result, np.full((2, 1), np.exp(1.0) - 1))

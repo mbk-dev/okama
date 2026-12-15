@@ -8,10 +8,10 @@ import numpy as np
 from okama.api import api_methods, namespaces
 
 
-# Only plain two-column API histories qualify. Keep unusual CSV on the original parser.
+# Keep integer tokens on the Python engine for signed zero and pandas 2.x precision.
 _NUMERIC_HISTORY = re.compile(
     r"[^,\r\n\"\x00]*,[^,\r\n\"\x00]+\r?\n"
-    r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2},[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?:\r?\n|\Z))+"
+    r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2},(?![+-]?[0-9]+(?:\r?\n|\Z))[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?(?:\r?\n|\Z))+"
 )
 
 
