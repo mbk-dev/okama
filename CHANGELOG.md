@@ -51,7 +51,9 @@ The corrections can change the numbers even with identical input data.
 - `PortfolioDCF.irr()`, `PortfolioDCF.monte_carlo_irr()` and
   `FinPlan.monte_carlo_irr()` count the funded part of the withdrawal that
   depletes a portfolio.
-- Cash flow strategies have independent default payment schedules.
+- `IndexationStrategy`, `PercentageStrategy`, `TimeSeriesStrategy`,
+  `VanguardDynamicSpending` and `CutWithdrawalsIfDrawdown` now have
+  independent default payment schedules.
   `CutWithdrawalsIfDrawdown` instances also have independent default thresholds.
   Resetting `IndexationStrategy.indexation` or `VanguardDynamicSpending.indexation`
   clears cached cash flows and wealth.
