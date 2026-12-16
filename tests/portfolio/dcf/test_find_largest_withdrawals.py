@@ -189,4 +189,5 @@ def test_solver_inflation_history(synthetic_env: dict, months: int, indexation: 
             pf.dcf.find_the_largest_withdrawals_size(goal="maintain_balance_pv")
     else:
         result = pf.dcf.find_the_largest_withdrawals_size(goal="maintain_balance_pv")
+        assert not result.solutions.empty
         assert result.solutions["error_rel"].notna().all()

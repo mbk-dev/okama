@@ -445,11 +445,15 @@ class EfficientFrontier(asset_list.AssetList):
         ror = self.assets_ror
         n = ror.shape[1]
         assets_annualized_risk = helpers.Float.annualize_risk(ror.std(), ror.mean())
+        # Extreme asset volatility can make SLSQP steps overshoot the global maximum.
+        scale = max(1.0, assets_annualized_risk.max()) if target_return is None else 1.0
 
         def objective(weights: np.ndarray) -> float:
             portfolio_ror = self._get_portfolio_ror_ts(weights)
-            return -(weights @ assets_annualized_risk) / helpers.Float.annualize_risk(
-                portfolio_ror.std(), portfolio_ror.mean()
+            return (
+                -(weights @ assets_annualized_risk)
+                / scale
+                / helpers.Float.annualize_risk(portfolio_ror.std(), portfolio_ror.mean())
             )
 
         constraints = ({"type": "eq", "fun": lambda weights: weights.sum() - 1},)
@@ -461,7 +465,7 @@ class EfficientFrontier(asset_list.AssetList):
                 objective,
                 start,
                 method="SLSQP",
-                options={"disp": False},
+                options={"disp": False, "ftol": 1e-6 / scale},
                 constraints=constraints,
                 bounds=self.bounds,
             )
