@@ -1204,3 +1204,32 @@ def test_global_mdp_independent_of_line(ef_reb_ab: ok.EfficientFrontier) -> None
     )
     assert not line_first.mdp_points.empty
     assert line_first.get_most_diversified_portfolio() == marker
+
+
+def test_global_mdp_scales_both_starts_for_extreme_volatility(
+    moex_lse_mdp_frontier: ok.EfficientFrontier, mocker: MockerFixture
+) -> None:
+    import okama.frontier.multi_period as multi_period
+
+    ef = moex_lse_mdp_frontier
+    equal = np.full(len(ef.symbols), 1 / len(ef.symbols))
+    gmv = ef.gmv_annual_weights
+    risks = helpers.Float.annualize_risk(ef.assets_ror.std(), ef.assets_ror.mean())
+    assert risks.max() > 1_000
+    optimizer = mocker.spy(multi_period, "minimize")
+
+    point = ef.get_most_diversified_portfolio()
+
+    # Only MDP minimizes a negative ratio. The GMV solve minimizes positive risk.
+    solves = [call for call in optimizer.call_args_list if call.args[0](call.args[1]) < 0]
+    assert len(solves) == 2
+    assert_allclose(solves[0].args[1], equal)
+    assert_allclose(solves[1].args[1], gmv)
+    weights = np.array([point[symbol] for symbol in ef.symbols])
+    assert_allclose(weights.sum(), 1, atol=1e-6)
+    assert np.all((weights >= 0) & (weights <= 1))
+    assert np.isfinite([point["Risk"], point["CAGR"], point["Diversification ratio"]]).all()
+    assert point["Diversification ratio"] > 72_676
+    for call in solves:
+        assert -call.args[0](weights) * risks.max() == pytest.approx(point["Diversification ratio"])
+        assert call.kwargs["options"]["ftol"] * risks.max() == pytest.approx(1e-6)
