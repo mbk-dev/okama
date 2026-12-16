@@ -238,6 +238,29 @@ def test_repr_contains_fields(synthetic_env2):
     assert al.last_date.strftime("%Y-%m") in rep
 
 
+@pytest.mark.parametrize("symbols", [["IDX.US"], ["A.US", "IDX.US"], ["IDX.US", "A.US"]])
+def test_describe_identifies_unusable_returns(synthetic_env2: dict, symbols: list[str]) -> None:
+    assets = synthetic_env2["m_get_dict"].return_value
+    synthetic_env2["m_get_dict"].return_value = {symbol: assets[symbol] for symbol in symbols}
+    al = ok.AssetList(symbols, ccy="USD", inflation=False)
+    invalid = symbols[-1]
+    al.assets_ror[invalid] = np.nan
+    al.assets_ror.loc[al.assets_ror.index[:2], invalid] = [np.inf, -1.0]
+
+    with pytest.raises(ok.NonFiniteReturnError) as exc:
+        al.describe()
+    assert str(exc.value) == f"Non-finite returns for {invalid}"
+
+
+def test_describe_accepts_finite_full_loss(synthetic_env2: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US", "B.US"], ccy="USD", inflation=False)
+    al.assets_ror.loc[al.assets_ror.index[-1], "IDX.US"] = -1.0
+
+    result = al.describe()
+
+    assert result.loc[result["property"] == "Max drawdowns", "IDX.US"].item() == -1.0
+
+
 def test_describe_basic_with_zero_dividends(synthetic_env2, mocker):
     al = ok.AssetList(["IDX.US", "A.US", "B.US"], ccy="USD", inflation=False)
     zero_df = pd.DataFrame(0.0, index=al.assets_ror.index, columns=al.symbols)

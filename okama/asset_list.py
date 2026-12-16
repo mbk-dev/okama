@@ -5,6 +5,7 @@ from okama.common.helpers.helpers import check_rolling_window
 import okama.common.helpers.ratios as ratios
 from okama.common.helpers import helpers
 from okama.common import make_asset_list
+from okama.common.error import NonFiniteReturnError
 
 from okama import settings
 
@@ -833,6 +834,11 @@ class AssetList(make_asset_list.ListMaker):
         DataFrame
             Table of descriptive statistics for a list of assets.
 
+        Raises
+        ------
+        NonFiniteReturnError
+            If an asset has missing or infinite returns in the selected period.
+
         See Also
         --------
         get_cumulative_return : Calculate cumulative return.
@@ -856,6 +862,12 @@ class AssetList(make_asset_list.ListMaker):
         6                    Risk  17 years, 10 months  0.037796  0.158301       NaN
         7                    CVAR  17 years, 10 months  0.023107  0.399398       NaN
         """
+        returns = self.assets_ror
+        finite = np.isfinite(returns.to_numpy(dtype=float, na_value=np.nan)).all(axis=0)
+        if not finite.all():
+            symbols = ", ".join(returns.columns[~finite])
+            raise NonFiniteReturnError(f"Non-finite returns for {symbols}")
+
         rows_list = []
         dt0 = self.last_date
         df = self._add_inflation()

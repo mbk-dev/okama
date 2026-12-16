@@ -445,11 +445,15 @@ class EfficientFrontier(asset_list.AssetList):
         ror = self.assets_ror
         n = ror.shape[1]
         assets_annualized_risk = helpers.Float.annualize_risk(ror.std(), ror.mean())
+        # Extreme asset volatility can make SLSQP steps overshoot the global maximum.
+        scale = max(1.0, assets_annualized_risk.max()) if target_return is None else 1.0
 
         def objective(weights: np.ndarray) -> float:
             portfolio_ror = self._get_portfolio_ror_ts(weights)
-            return -(weights @ assets_annualized_risk) / helpers.Float.annualize_risk(
-                portfolio_ror.std(), portfolio_ror.mean()
+            return (
+                -(weights @ assets_annualized_risk)
+                / scale
+                / helpers.Float.annualize_risk(portfolio_ror.std(), portfolio_ror.mean())
             )
 
         constraints = ({"type": "eq", "fun": lambda weights: weights.sum() - 1},)
@@ -461,7 +465,7 @@ class EfficientFrontier(asset_list.AssetList):
                 objective,
                 start,
                 method="SLSQP",
-                options={"disp": False},
+                options={"disp": False, "ftol": 1e-6 / scale},
                 constraints=constraints,
                 bounds=self.bounds,
             )
@@ -469,7 +473,9 @@ class EfficientFrontier(asset_list.AssetList):
 
         weights = solve(np.repeat(1 / n, n))
         if target_return is None:
-            weights = self._best_global_mdp(weights, solve, objective)
+            # Use the same verified starts regardless of whether the MDP line is cached.
+            candidates = (weights, solve(self.gmv_annual_weights))
+            weights = min((w for w in candidates if w is not None), key=objective, default=None)
         elif weights is None:
             weights = self._retry_mdp_target(target_return, solve)
 
@@ -489,25 +495,6 @@ class EfficientFrontier(asset_list.AssetList):
         point["Risk"] = risk
         point["Diversification ratio"] = ratio
         return point
-
-    def _best_global_mdp(
-        self,
-        weights: np.ndarray | None,
-        solve: Callable[[np.ndarray], np.ndarray | None],
-        objective: Callable[[np.ndarray], float],
-    ) -> np.ndarray | None:
-        """Compare verified candidates and refine the best point from an available line."""
-        candidates = [weights]
-        labels = self._asset_labels(self._labels_mode)
-        if not self._mdp_points.empty and len(set(labels)) == len(labels):
-            best = self._mdp_points["Diversification ratio"].idxmax()
-            seed = self._mdp_points.loc[best, labels].to_numpy(dtype=float)
-            if self._weights_satisfy_bounds(seed) and np.isfinite(objective(seed)):
-                # A verified line point is also feasible without the CAGR constraint.
-                candidates.extend([seed, solve(seed)])
-        if len(candidates) == 1:
-            candidates.append(solve(self.gmv_annual_weights))
-        return min((candidate for candidate in candidates if candidate is not None), key=objective, default=None)
 
     def _retry_mdp_target(self, target: float, solve: Callable[[np.ndarray], np.ndarray | None]) -> np.ndarray | None:
         """Recover a corner or retry the MDP solve from a portfolio that reaches the target."""
@@ -931,7 +918,8 @@ class EfficientFrontier(asset_list.AssetList):
         point["Mean return"] = mean_return * settings._MONTHS_PER_YEAR
         point["Risk"] = best.fun
         point["Weights"] = best.x
-        point["iterations"] = best.nit
+        # SciPy skips iteration when every bound is fixed.
+        point["iterations"] = best.get("nit", 0)
         return point
 
     @_optimizer_scope

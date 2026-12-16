@@ -15,6 +15,7 @@ import okama.portfolios.cashflow_strategies as cf
 import okama.portfolios.dcf_calculations as dcf_calculations
 from okama import settings
 from okama.common import validators
+from okama.common.error import UndefinedIndexationError
 from okama.common.helpers import helpers
 from okama.common.solver import Result
 
@@ -1011,6 +1012,13 @@ class PortfolioDCF:
         Result
             The result of the solution search.
 
+        Raises
+        ------
+        UndefinedIndexationError
+            If the indexation rate is not finite. Historical inflation requires at least 12 monthly observations.
+        ValueError
+            If the strategy has no recurring withdrawal frequency or the search parameters are invalid.
+
         Examples
         --------
         >>> pf = ok.Portfolio(
@@ -1170,6 +1178,13 @@ class PortfolioDCF:
         iter_max: int,
     ) -> None:
         """Validate input parameters."""
+        strategy = self.cashflow_parameters
+        if isinstance(strategy, (cf.IndexationStrategy, cf.PercentageStrategy)) and strategy.periods_per_year == 0:
+            raise ValueError("The solver requires a recurring withdrawal frequency, such as 'month' or 'year'.")
+        if isinstance(strategy, cf.IndexationStrategy) and not np.isfinite(strategy.indexation):
+            raise UndefinedIndexationError(
+                "The indexation rate is undefined. Set a finite rate or provide at least 12 months of inflation history."
+            )
         if withdrawals_range[0] > withdrawals_range[1]:
             raise ValueError("withdrawals_range[0] must be smaller than withdrawals_range[1]")
         if withdrawals_range[0] < 0 or withdrawals_range[1] > 1:
