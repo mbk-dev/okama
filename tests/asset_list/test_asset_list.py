@@ -592,10 +592,13 @@ def test_alpha_rejects_duplicate_months(synthetic_env: dict) -> None:
 
 
 @pytest.mark.parametrize("window", [None, 12])
-def test_alpha_ignores_roundoff_in_constant_excess_returns(synthetic_env: dict, window: int | None) -> None:
+@pytest.mark.parametrize("premium", [0.01, 0.0001])
+def test_alpha_ignores_roundoff_in_constant_excess_returns(
+    synthetic_env: dict, window: int | None, premium: float
+) -> None:
     al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
     rates = pd.Series(np.sin(np.arange(len(al.assets_ror))) / 200, index=al.assets_ror.index)
-    al.assets_ror["IDX.US"] = rates + 0.01
+    al.assets_ror["IDX.US"] = rates + premium
     assert al.index_alpha(window, rf_return=rates).isna().all().all()
 
 

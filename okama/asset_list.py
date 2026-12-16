@@ -1559,7 +1559,8 @@ class AssetList(make_asset_list.ListMaker):
             for the affected pair. Rolling windows require all months.
             Zero benchmark excess variance gives NaN.
         """
-        excess = self.assets_ror.sub(self._monthly_risk_free_return(rf_return), axis=0)
+        monthly_rate = self._monthly_risk_free_return(rf_return)
+        excess = self.assets_ror.sub(monthly_rate, axis=0)
         benchmark = excess.iloc[:, 0]
         returns = excess.iloc[:, 1:]
         # Each asset can have a different set of valid benchmark observations.
@@ -1567,10 +1568,13 @@ class AssetList(make_asset_list.ListMaker):
         assets = self._index_window(returns.where(benchmark.notna(), axis=0), rolling_window)
         index = self._index_window(paired, rolling_window)
         variance = index.var()
-        if isinstance(rf_return, pd.Series):
-            # Subtracting different rates can leave roundoff even for a constant excess return.
-            spread = index.max() - index.min()
-            variance = variance.where(spread > 2 * np.spacing(index.mean().abs()))
+        if isinstance(monthly_rate, pd.Series):
+            # Subtracting nearly equal returns can leave roundoff larger than the spacing
+            # of the excess itself. Treat overlapping rounding intervals as a constant.
+            tolerance = np.spacing(np.maximum(self.assets_ror.iloc[:, 0].abs(), monthly_rate.abs()))
+            lower = self._index_window(paired.sub(tolerance, axis=0), rolling_window).max()
+            upper = self._index_window(paired.add(tolerance, axis=0), rolling_window).min()
+            variance = variance.where(lower > upper)
         beta = assets.cov(benchmark) / variance.where(variance > 0)
         alpha = assets.mean() - beta * index.mean()
         return alpha.iloc[(rolling_window or settings._MONTHS_PER_YEAR) - 1 :] * settings._MONTHS_PER_YEAR
