@@ -1514,15 +1514,19 @@ class AssetList(make_asset_list.ListMaker):
         """Return annualized regression intercepts relative to the first asset.
 
         Regress monthly returns on the benchmark with a zero risk-free rate.
+        Pair each asset with the benchmark before estimating means and slopes.
         Multiply each monthly intercept by 12. Use expanding samples from month
         12 or a trailing window of at least 12 months. Zero variance gives NaN.
         """
         benchmark = self.assets_ror.iloc[:, 0]
-        assets = self._index_window(self.assets_ror.iloc[:, 1:], rolling_window)
-        index = self._index_window(self.assets_ror.iloc[:, :1], rolling_window)
-        variance = index.var().iloc[:, 0]
-        beta = assets.cov(benchmark).div(variance.where(variance > 0), axis=0)
-        alpha = assets.mean() - beta.mul(index.mean().iloc[:, 0], axis=0)
+        returns = self.assets_ror.iloc[:, 1:]
+        # Each asset can have a different set of valid benchmark observations.
+        paired = pd.DataFrame({symbol: benchmark.where(returns[symbol].notna()) for symbol in returns})
+        assets = self._index_window(returns.where(benchmark.notna(), axis=0), rolling_window)
+        index = self._index_window(paired, rolling_window)
+        variance = index.var()
+        beta = assets.cov(benchmark) / variance.where(variance > 0)
+        alpha = assets.mean() - beta * index.mean()
         return alpha.iloc[(rolling_window or settings._MONTHS_PER_YEAR) - 1 :] * settings._MONTHS_PER_YEAR
 
     def index_information_ratio(self, rolling_window: int | None = None) -> pd.DataFrame:

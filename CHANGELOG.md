@@ -23,9 +23,12 @@ The corrections can change the numbers even with identical input data.
   risk-free rate. `AssetList.index_information_ratio()` measures annualized
   excess return relative to tracking error. Both use the first asset as the
   benchmark and support expanding or rolling windows of at least 12 months.
+  Alpha pairs observations separately for each asset when returns are missing.
 - Set `Portfolio.first_date`, `Portfolio.last_date` or `Portfolio.currency`
   (also available as `ccy`) to reload returns and refresh forecasts while
   keeping the portfolio settings. Invalid changes leave the portfolio intact.
+  `FinPlan.run_monte_carlo()` refreshes retained simulations after a history
+  change and rejects stages with incompatible currencies or end months.
 - `CashFlow.extra_cashflow_ts` is an alias for `CashFlow.time_series_dic`
   for dated deposits and withdrawals.
 
@@ -62,7 +65,8 @@ The corrections can change the numbers even with identical input data.
   the indexation rate is undefined. For inflation indexation, provide at least
   12 monthly observations or choose an explicit finite rate.
 - `AssetList` and `Portfolio` report each asset's full history dates independently
-  of the calculation window. `AssetList.describe()` raises `NonFiniteReturnError`
+  of the calculation window. Reading full dates for a bounded history may
+  require an additional data request. `AssetList.describe()` raises `NonFiniteReturnError`
   naming assets with missing or infinite returns. A finite 100% loss remains valid.
 - `EfficientFrontier.ef_points` handles fully fixed allocations, and
   `EfficientFrontier.minimize_risk()` reports zero iterations when the optimizer
