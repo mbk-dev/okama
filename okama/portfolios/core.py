@@ -70,6 +70,7 @@ class Portfolio(make_asset_list.ListMaker):
         self.rebalancing_strategy = rebalancing_strategy
         self.symbol = symbol or f"portfolio_{randint(1000, 9999)}.PF"
         self._ror = pd.DataFrame(dtype=float)
+        self._history_revision = 0
         self.dcf = dcf.PortfolioDCF(self)
 
     def __repr__(self):
@@ -108,11 +109,16 @@ class Portfolio(make_asset_list.ListMaker):
         history = AssetList(
             self._assets, first_date=first_date, last_date=last_date, ccy=ccy, inflation=hasattr(self, "inflation")
         )
+        if history.assets_ror.empty:
+            raise ValueError("No common return observations in the selected date range.")
+        returns = self._calculate_returns(history.assets_ror)
         self.__dict__.update(vars(history))
         self.__dict__.pop("_dividend_padding", None)
         self._clear_cache()
         self.dcf.mc._clear_cf_cache()
-        self.dcf.mc.ror = self.ror
+        self._ror = returns
+        self.dcf.mc.ror = returns
+        self._history_revision += 1
 
     @make_asset_list.ListMaker.first_date.setter
     def first_date(self, value: str | None) -> None:
@@ -387,14 +393,15 @@ class Portfolio(make_asset_list.ListMaker):
         >>> plt.show()
         """
         if self._ror.empty:
-            if not self._condition_for_rebalancing:
-                # Fast calculation
-                s = helpers.Frame.get_portfolio_return_ts(self.weights, self.assets_ror)
-            else:
-                s = self.rebalancing_strategy.return_ror_ts(self.weights, self.assets_ror)
-            s = s.rename(self.symbol)
-            self._ror = s
+            self._ror = self._calculate_returns(self.assets_ror)
         return self._ror
+
+    def _calculate_returns(self, returns: pd.DataFrame) -> pd.Series:
+        if self._condition_for_rebalancing:
+            series = self.rebalancing_strategy.return_ror_ts(self.weights, returns)
+        else:
+            series = helpers.Frame.get_portfolio_return_ts(self.weights, returns)
+        return series.rename(self.symbol)
 
     @property
     def wealth_index(self) -> pd.DataFrame:

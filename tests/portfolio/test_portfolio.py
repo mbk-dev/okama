@@ -565,3 +565,31 @@ def test_history_change_preserves_portfolio_settings(synthetic_env: dict, attrib
     assert pf.dcf.cashflow_parameters.amount == -500
     assert pf.dcf.mc.mc_number == 5
     assert pf.dcf.mc.seed == 42
+
+
+def test_failed_rebalancing_preserves_history(synthetic_env: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    pf = ok.Portfolio(["A.US", "B.US"], inflation=False, rebalancing_strategy=ok.Rebalance(period="year"))
+    original = pf.ror.copy()
+
+    def fail(weights: list[float], returns: pd.DataFrame) -> pd.Series:
+        raise ValueError("Cannot rebalance")
+
+    monkeypatch.setattr(pf.rebalancing_strategy, "return_ror_ts", fail)
+    with pytest.raises(ValueError, match="Cannot rebalance"):
+        pf.first_date = "2020-04"
+    assert pf.first_date == pd.Timestamp("2020-01")
+    pd.testing.assert_series_equal(pf.ror, original)
+    pd.testing.assert_series_equal(pf.dcf.mc.ror, original)
+
+
+def test_reload_without_common_months_preserves_history(synthetic_env: dict) -> None:
+    from tests.helpers.factories import FakeAsset
+
+    a = synthetic_env["series"]["A.US"]
+    b = synthetic_env["series"]["B.US"]
+    assets = [FakeAsset("A.US", a.drop(a.index[-3::2])), FakeAsset("B.US", b.drop(b.index[-4::2]))]
+    pf = ok.Portfolio(assets, inflation=False)
+    original = pf.ror.copy()
+    with pytest.raises(ValueError, match="No common return"):
+        pf.first_date = "2021-09"
+    pd.testing.assert_series_equal(pf.ror, original)

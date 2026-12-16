@@ -16,7 +16,7 @@ Work in the task worktree of `mbk-dev/okama`. Identify the main checkout with
 `git worktree list --porcelain`. Keep other checkouts and their environments intact.
 Check status, outgoing history, GitHub identity, current branch protections and
 open release PRs. Fetch origin/dev, origin/master and tags. Start a dedicated
-preparation branch at verified dev. Record both base SHAs and the last published tag.
+preparation branch named `release/<version>` at verified dev. Record both base SHAs and the last published tag.
 
 Check the local and remote tag, GitHub release, exact PyPI version JSON and existing
 artifacts before creating anything. Resume from the last verified step for this
@@ -132,7 +132,9 @@ uvx --from twine twine check --strict "$CANDIDATE_DIR"/*.whl "$CANDIDATE_DIR"/*.
 Commit with `chore(release): prepare vX.Y.Z`. Push the preparation branch.
 Use a PR into dev with the linked release task, acceptance criteria and evidence.
 Verify required checks on the exact head, including the Python matrix, Lint,
-package build and ai-inspector/acceptance. Merge normally with the checked head
+package build and ai-inspector/acceptance. Confirm the Release preparation
+job actually passed on this head. A skipped job leaves the notebook and
+pre-commit checks unverified. Merge normally with the checked head
 SHA. Fetch and verify the resulting dev commit and its CI.
 
 Compare fresh origin/master..origin/dev with the reviewed changes. Reconcile

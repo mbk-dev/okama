@@ -510,3 +510,18 @@ def test_index_alpha_undefined_for_constant_benchmark(synthetic_env: dict) -> No
     al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
     al.assets_ror["IDX.US"] = 0.0
     assert al.index_alpha()["A.US"].isna().all()
+
+
+@pytest.mark.parametrize("missing", ["IDX.US", "A.US"])
+def test_alpha_uses_paired_returns(synthetic_env: dict, missing: str) -> None:
+    al = ok.AssetList(["IDX.US", "A.US", "B.US"], inflation=False)
+    benchmark = np.arange(1, 25) / 1000
+    al.assets_ror["IDX.US"] = benchmark
+    al.assets_ror["A.US"] = 2 * benchmark + 0.005
+    al.assets_ror["B.US"] = benchmark - 0.001
+    al.assets_ror.loc[al.assets_ror.index[4], missing] = np.nan
+    result = al.index_alpha()
+    assert np.isnan(result["A.US"].iloc[0])
+    np.testing.assert_allclose(result["A.US"].iloc[1:], 0.06)
+    if missing == "A.US":
+        np.testing.assert_allclose(result["B.US"], -0.012)

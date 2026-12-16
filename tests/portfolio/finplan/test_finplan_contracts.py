@@ -197,3 +197,33 @@ def test_invalid_paths_leave_previous_results_intact(equity_portfolio: ok.Portfo
     with pytest.raises(ValueError, match="finite"):
         plan.run_monte_carlo(return_paths=paths)
     pd.testing.assert_frame_equal(plan.monte_carlo_wealth(), baseline)
+
+
+@pytest.mark.parametrize("alias", ["currency", "ccy"])
+def test_plan_rechecks_stage_currency(equity_portfolio: ok.Portfolio, bond_portfolio: ok.Portfolio, alias: str) -> None:
+    plan = ok.FinPlan([ok.FinPlanStage(equity_portfolio, 1), ok.FinPlanStage(bond_portfolio, 1)])
+    plan.monte_carlo_wealth()
+    setattr(bond_portfolio, alias, "EUR")
+    with pytest.raises(ValueError, match="share one currency"):
+        plan.monte_carlo_wealth()
+    plan.clear_cache()
+    with pytest.raises(ValueError, match="share one currency"):
+        plan.run_monte_carlo()
+
+
+def test_plan_redraws_after_history_reload(equity_portfolio: ok.Portfolio) -> None:
+    plan = make_plan(equity_portfolio)
+    original = plan.monte_carlo_wealth()
+    equity_portfolio.first_date = "2010-01"
+    fresh = make_plan(equity_portfolio)
+    assert not original.equals(fresh.monte_carlo_wealth())
+    pd.testing.assert_frame_equal(plan.monte_carlo_wealth(), fresh.monte_carlo_wealth())
+    pd.testing.assert_frame_equal(plan.draw_return_paths()[0], fresh.draw_return_paths()[0])
+
+
+def test_plan_rechecks_stage_end_month(equity_portfolio: ok.Portfolio, bond_portfolio: ok.Portfolio) -> None:
+    plan = ok.FinPlan([ok.FinPlanStage(equity_portfolio, 1), ok.FinPlanStage(bond_portfolio, 1)])
+    plan.draw_return_paths()
+    bond_portfolio.last_date = "2024-12"
+    with pytest.raises(ValueError, match="differs from plan start"):
+        plan.draw_return_paths()
