@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-16
+
+okama 4.1.1 lets you estimate Jensen’s alpha using the return on cash
+over the same months as the investment and its benchmark.
+
+### Added
+
+- `AssetList.index_alpha()` accepts the keyword-only argument `rf_return`.
+  Pass an effective annual rate such as `0.04` for 4% or a Series of monthly
+  decimal returns in the asset list currency. The regression subtracts the
+  monthly rate from both sides and estimates beta on excess returns.
+  Expanding estimates need 12 complete observations per asset. Rolling
+  windows require every month. Missing rates are never replaced with zero.
+
+**Upgrading from 4.1.0.** Existing calls keep the zero-rate calculation.
+Pass `rf_return` explicitly to use a different assumption. The first asset
+remains the benchmark. `AssetList.index_information_ratio()` is unchanged.
+
+### Docs
+
+- [Active fund performance](https://github.com/mbk-dev/okama/blob/v4.1.1/examples/12%20active%20fund%20performance.ipynb)
+  compares Value Trust, Fidelity Magellan, Fidelity Contrafund and Berkshire
+  Hathaway using monthly Treasury bill returns. It shows how an expanding
+  estimate can hide a reversal in five-year rolling alpha.
+
 ## [4.1.0] - 2026-12-16
 
 okama 4.1.0 adds two ways to compare assets with a benchmark and lets you
