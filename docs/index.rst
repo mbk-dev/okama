@@ -121,6 +121,7 @@ the library supports Python 3.11–3.14.
     :caption: Index Funds Performance
 
     /jupyter/funds
+    /jupyter/active-funds
 
 .. toctree::
     :maxdepth: 1

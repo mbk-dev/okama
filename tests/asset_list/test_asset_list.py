@@ -525,3 +525,75 @@ def test_alpha_uses_paired_returns(synthetic_env: dict, missing: str) -> None:
     np.testing.assert_allclose(result["A.US"].iloc[1:], 0.06)
     if missing == "A.US":
         np.testing.assert_allclose(result["B.US"], -0.012)
+
+
+@pytest.mark.parametrize("window", [None, 12])
+def test_alpha_converts_effective_annual_rate(synthetic_env: dict, window: int | None) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    al.assets_ror["A.US"] = 2 * al.assets_ror["IDX.US"] + 0.005
+    np.testing.assert_allclose(al.index_alpha(window, rf_return=1.005**12 - 1), 0.12)
+    pd.testing.assert_frame_equal(al.index_alpha(window, rf_return=0), al.index_alpha(window))
+
+
+@pytest.mark.parametrize("window", [None, 12])
+@pytest.mark.parametrize("timestamps", [True, False])
+def test_alpha_fits_paired_monthly_excess_returns(synthetic_env: dict, window: int | None, timestamps: bool) -> None:
+    al = ok.AssetList(["IDX.US", "A.US", "B.US"], inflation=False)
+    data = al.assets_ror
+    rf = pd.Series(np.sin(np.arange(len(data))) / 200, index=data.index)
+    data["IDX.US"] = np.arange(len(data)) / 1000
+    data["A.US"] = rf + 0.003 + 1.5 * (data["IDX.US"] - rf)
+    data.iloc[9, 1] = np.nan
+    rf = rf.drop(data.index[2])
+    rf.iloc[4] = np.nan
+    rates = rf[::-1].copy()
+    if timestamps:
+        rates.index = rates.index.to_timestamp(how="end")
+    result = al.index_alpha(window, rf_return=rates)
+    assert result.index.equals(data.index[11:])
+    assert list(result) == ["A.US", "B.US"]
+    excess = data.sub(rf, axis=0)
+    for month, row in result.iterrows():
+        for symbol in result:
+            sample = excess.loc[:month, ["IDX.US", symbol]].tail(window or len(data)).dropna()
+            expected = np.nan
+            if len(sample) >= 12:
+                expected = 12 * np.polyfit(sample["IDX.US"], sample[symbol], 1)[1]
+            np.testing.assert_allclose(row[symbol], expected, atol=1e-12)
+    assert result.iloc[-1, 0] == pytest.approx(0.036)
+
+
+@pytest.mark.parametrize("window", [None, 12])
+def test_alpha_undefined_for_constant_excess_benchmark(synthetic_env: dict, window: int | None) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    rf = al.assets_ror["IDX.US"].copy()
+    assert al.index_alpha(window, rf_return=rf).isna().all().all()
+
+
+@pytest.mark.parametrize("rate", [True, "0.04", np.inf, np.nan, -1, pd.Series([0.01])])
+def test_alpha_rejects_invalid_rate(synthetic_env: dict, rate: object) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    with pytest.raises((TypeError, ValueError), match="rf_return"):
+        al.index_alpha(rf_return=rate)
+
+
+@pytest.mark.parametrize("value", [np.inf, -1.1, "0.01", True, 1j])
+def test_alpha_rejects_invalid_monthly_values(synthetic_env: dict, value: object) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    with pytest.raises((TypeError, ValueError), match="rf_return"):
+        al.index_alpha(rf_return=pd.Series([value], index=al.assets_ror.index[:1]))
+
+
+def test_alpha_rejects_duplicate_months(synthetic_env: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    rates = pd.Series([0.01, 0.02], index=pd.to_datetime(["2020-01-01", "2020-01-31"]))
+    with pytest.raises(ValueError, match="rf_return"):
+        al.index_alpha(rf_return=rates)
+
+
+@pytest.mark.parametrize("window", [None, 12])
+def test_alpha_ignores_roundoff_in_constant_excess_returns(synthetic_env: dict, window: int | None) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    rates = pd.Series(np.sin(np.arange(len(al.assets_ror))) / 200, index=al.assets_ror.index)
+    al.assets_ror["IDX.US"] = rates + 0.01
+    assert al.index_alpha(window, rf_return=rates).isna().all().all()
