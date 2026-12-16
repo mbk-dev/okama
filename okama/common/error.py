@@ -9,6 +9,10 @@ class SymbolNotFoundError(HTTPError):
     target_currency: str | None = None
 
 
+class UndefinedIndexationError(ValueError):
+    """The withdrawal strategy has no finite indexation rate."""
+
+
 class NonFiniteReturnError(ValueError):
     """An asset has missing or infinite returns in the requested period."""
 

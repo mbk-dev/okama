@@ -167,3 +167,26 @@ def test_best_attempt_selects_smallest_error_from_object_values(dcf_solver):
     assert result.withdrawal_abs == pytest.approx(-200.0)
     assert result.error_rel == pytest.approx(0.1)
     pd.testing.assert_frame_equal(result.solutions, solutions)
+
+
+@pytest.mark.parametrize("strategy", [ok.IndexationStrategy, ok.PercentageStrategy])
+def test_solver_requires_recurring_frequency(dcf_solver: ok.PortfolioDCF, strategy: type) -> None:
+    pf = dcf_solver.cashflow_parameters.portfolio
+    dcf_solver.cashflow_parameters = strategy(pf, frequency="none")
+    assert dcf_solver.cashflow_parameters.periods_per_year == 0
+    with pytest.raises(ValueError, match="recurring withdrawal frequency"):
+        dcf_solver.find_the_largest_withdrawals_size(goal="maintain_balance_pv")
+
+
+@pytest.mark.parametrize(("months", "indexation"), [(3, "inflation"), (3, 0.0), (24, "inflation")])
+def test_solver_inflation_history(synthetic_env: dict, months: int, indexation: str | float) -> None:
+    pf = ok.Portfolio(["A.US"], inflation=True, last_date=str(synthetic_env["index"][months - 1]))
+    pf.dcf.discount_rate = 0.02
+    pf.dcf.cashflow_parameters = ok.IndexationStrategy(pf, frequency="year", indexation=indexation)
+    pf.dcf.set_mc_parameters(distribution="norm", period=5, mc_number=16, seed=424242)
+    if months == 3 and indexation == "inflation":
+        with pytest.raises(ok.UndefinedIndexationError, match="indexation rate"):
+            pf.dcf.find_the_largest_withdrawals_size(goal="maintain_balance_pv")
+    else:
+        result = pf.dcf.find_the_largest_withdrawals_size(goal="maintain_balance_pv")
+        assert result.solutions["error_rel"].notna().all()
