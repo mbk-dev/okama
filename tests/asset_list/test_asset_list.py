@@ -597,3 +597,11 @@ def test_alpha_ignores_roundoff_in_constant_excess_returns(synthetic_env: dict, 
     rates = pd.Series(np.sin(np.arange(len(al.assets_ror))) / 200, index=al.assets_ror.index)
     al.assets_ror["IDX.US"] = rates + 0.01
     assert al.index_alpha(window, rf_return=rates).isna().all().all()
+
+
+def test_alpha_preserves_small_excess_benchmark_changes(synthetic_env: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    rates = pd.Series(0.0, index=al.assets_ror.index)
+    al.assets_ror["IDX.US"] = np.arange(len(rates)) * 1e-18
+    al.assets_ror["A.US"] = 2 * al.assets_ror["IDX.US"] + 1e-18
+    np.testing.assert_allclose(al.index_alpha(rf_return=rates), 12e-18, atol=0)

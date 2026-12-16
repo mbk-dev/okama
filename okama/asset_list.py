@@ -1569,7 +1569,8 @@ class AssetList(make_asset_list.ListMaker):
         variance = index.var()
         if isinstance(rf_return, pd.Series):
             # Subtracting different rates can leave roundoff even for a constant excess return.
-            variance = variance.where(index.max() - index.min() > np.finfo(float).eps)
+            spread = index.max() - index.min()
+            variance = variance.where(spread > 2 * np.spacing(index.mean().abs()))
         beta = assets.cov(benchmark) / variance.where(variance > 0)
         alpha = assets.mean() - beta * index.mean()
         return alpha.iloc[(rolling_window or settings._MONTHS_PER_YEAR) - 1 :] * settings._MONTHS_PER_YEAR
