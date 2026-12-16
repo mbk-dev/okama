@@ -3,6 +3,8 @@
 .. currentmodule:: {{ module }}
 
 .. autoclass:: {{ objname }}
+    :no-members:
+    :no-inherited-members:
 
     {% block members %}
     {% if members %}
