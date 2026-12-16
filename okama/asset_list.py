@@ -4,7 +4,7 @@ import pandas as pd
 from okama.common.helpers.helpers import check_rolling_window
 import okama.common.helpers.ratios as ratios
 from okama.common.helpers import helpers
-from okama.common import make_asset_list
+from okama.common import make_asset_list, validators
 from okama.common.error import NonFiniteReturnError
 
 from okama import settings
@@ -1510,21 +1510,67 @@ class AssetList(make_asset_list.ListMaker):
         check_rolling_window(window, returns)
         return returns.rolling(window)
 
-    def index_alpha(self, rolling_window: int | None = None) -> pd.DataFrame:
-        """Return annualized regression intercepts relative to the first asset.
+    def _monthly_risk_free_return(self, rf_return: float | pd.Series) -> float | pd.Series:
+        if not isinstance(rf_return, pd.Series):
+            validators.validate_real("rf_return", rf_return)
+            if isinstance(rf_return, bool) or not np.isfinite(rf_return) or rf_return <= -1:
+                raise ValueError("rf_return must be a finite annual rate greater than -1.")
+            return helpers.Float.get_monthly_return_from_annual(rf_return)
 
-        Regress monthly returns on the benchmark with a zero risk-free rate.
-        Pair each asset with the benchmark before estimating means and slopes.
-        Multiply each monthly intercept by 12. Use expanding samples from month
-        12 or a trailing window of at least 12 months. Zero variance gives NaN.
+        months = rf_return.index
+        if isinstance(months, pd.DatetimeIndex):
+            months = months.to_period("M")
+        if not isinstance(months, pd.PeriodIndex) or months.freqstr != "M":
+            raise TypeError("rf_return requires a monthly PeriodIndex or a DatetimeIndex.")
+        if months.hasnans or not months.is_unique:
+            raise ValueError("rf_return must have unique, non-missing months.")
+        if rf_return.dtype.kind not in "iuf":
+            raise TypeError("rf_return must contain real monthly returns.")
+        rates = rf_return.astype(float).set_axis(months)
+        if np.isinf(rates).any() or (rates <= -1).any():
+            raise ValueError("Observed rf_return values must be finite and greater than -1.")
+        return rates.reindex(self.assets_ror.index)
+
+    def index_alpha(self, rolling_window: int | None = None, *, rf_return: float | pd.Series = 0.0) -> pd.DataFrame:
+        """Estimate annualized Jensen's alpha relative to the first asset.
+
+        Subtract the monthly risk-free return from both the asset and the
+        benchmark before fitting the slope and intercept. Multiply the
+        monthly intercept by 12 (arithmetic annualization).
+
+        Parameters
+        ----------
+        rolling_window : int, optional
+            Number of trailing months (at least 12). By default use an
+            expanding window with at least 12 complete observations per asset.
+        rf_return : float or pandas.Series, default 0.0
+            Effective annual decimal rate (0.04 means 4%), converted to a
+            monthly return as (1 + rate) ** (1 / 12) - 1, or monthly decimal
+            returns indexed by monthly PeriodIndex or DatetimeIndex in the
+            asset list currency. Use one value per month. Observed rates must
+            be finite and greater than -1. Omitting this argument preserves
+            the zero-rate calculation from 4.1.0.
+
+        Returns
+        -------
+        pandas.DataFrame
+            Annualized intercepts for all assets except the benchmark.
+            Missing rates, benchmark or asset returns exclude that month
+            for the affected pair. Rolling windows require all months.
+            Zero benchmark excess variance gives NaN.
         """
-        benchmark = self.assets_ror.iloc[:, 0]
-        returns = self.assets_ror.iloc[:, 1:]
+        excess = self.assets_ror.sub(self._monthly_risk_free_return(rf_return), axis=0)
+        benchmark = excess.iloc[:, 0]
+        returns = excess.iloc[:, 1:]
         # Each asset can have a different set of valid benchmark observations.
         paired = pd.DataFrame({symbol: benchmark.where(returns[symbol].notna()) for symbol in returns})
         assets = self._index_window(returns.where(benchmark.notna(), axis=0), rolling_window)
         index = self._index_window(paired, rolling_window)
         variance = index.var()
+        if isinstance(rf_return, pd.Series):
+            # Subtracting different rates can leave roundoff even for a constant excess return.
+            spread = index.max() - index.min()
+            variance = variance.where(spread > 2 * np.spacing(index.mean().abs()))
         beta = assets.cov(benchmark) / variance.where(variance > 0)
         alpha = assets.mean() - beta * index.mean()
         return alpha.iloc[(rolling_window or settings._MONTHS_PER_YEAR) - 1 :] * settings._MONTHS_PER_YEAR

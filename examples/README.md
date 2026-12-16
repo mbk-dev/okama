@@ -34,6 +34,9 @@ Forecast portfolio performance with normal, lognormal, Student's t, and historic
 11. [rebalancing portfolio](https://github.com/mbk-dev/okama/blob/master/examples/11%20rebalancing%20portfolio.ipynb)
 Compare calendar-based, threshold-based, and hybrid portfolio rebalancing strategies.
 
+12. [active fund performance](https://github.com/mbk-dev/okama/blob/master/examples/12%20active%20fund%20performance.ipynb)
+Estimate Jensen’s alpha with historical Treasury bill returns. Compare Value Trust, Magellan, Contrafund and Berkshire Hathaway across periods.
+
 ## Running the notebooks
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), clone the

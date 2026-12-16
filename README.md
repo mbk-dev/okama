@@ -214,6 +214,7 @@ More examples are available as [Jupyter Notebooks](https://github.com/mbk-dev/ok
 9. [financial database](https://github.com/mbk-dev/okama/blob/master/examples/09%20financial%20database.ipynb) — query the okama database for stocks, ETFs, mutual funds, indexes, currencies, and macroeconomic data.
 10. [forecasting](https://github.com/mbk-dev/okama/blob/master/examples/10%20forecasting.ipynb) — forecast portfolio performance with normal, lognormal, Student's t, and historical distributions.
 11. [rebalancing portfolio](https://github.com/mbk-dev/okama/blob/master/examples/11%20rebalancing%20portfolio.ipynb) — compare calendar-based, threshold-based, and hybrid portfolio rebalancing strategies.
+12. [active fund performance](https://github.com/mbk-dev/okama/blob/master/examples/12%20active%20fund%20performance.ipynb) — estimate Jensen’s alpha with monthly Treasury bill returns and compare active funds with Berkshire Hathaway.
 
 > [!TIP]
 > You can try the notebooks on Google Colab without installing anything: [![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/mbk-dev/okama/blob/master/examples/01%20howto.ipynb)
