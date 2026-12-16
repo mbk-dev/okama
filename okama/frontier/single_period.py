@@ -477,16 +477,15 @@ class EfficientFrontierSingle(asset_list.AssetList):
         n = self.assets_ror.shape[1]
         init_guess = np.repeat(1 / n, n)
 
-        def objective_function(w):
-            # Diversification Ratio
-            assets_risk = ror.std()
-            assets_mean_return = self.assets_ror.mean()
-            assets_annualized_risk = helpers.Float.annualize_risk(assets_risk, assets_mean_return)
+        assets_mean_return = ror.mean()
+        assets_annualized_risk = helpers.Float.annualize_risk(ror.std(), assets_mean_return)
+
+        def objective_function(w: np.ndarray) -> float:
             weights = np.asarray(w)
             assets_sigma_weighted_sum = weights.T @ assets_annualized_risk
 
             portfolio_ror = helpers.Frame.get_portfolio_return_ts(w, ror)
-            portfolio_mean_return_monthly = helpers.Frame.get_portfolio_mean_return(w, ror)
+            portfolio_mean_return_monthly = weights.T @ assets_mean_return
             portfolio_risk_monthly = portfolio_ror.std()
 
             objective_function.annual_risk = helpers.Float.annualize_risk(
@@ -499,7 +498,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
         weights_sum_to_1 = {"type": "eq", "fun": lambda weights: np.sum(weights) - 1}
         return_is_target = {
             "type": "eq",
-            "fun": lambda weights: target_return - helpers.Frame.get_portfolio_mean_return(weights, ror),
+            "fun": lambda weights: target_return - weights.T @ assets_mean_return,
         }
         constraints = (weights_sum_to_1,) if target_return is None else (weights_sum_to_1, return_is_target)
 
@@ -655,11 +654,18 @@ class EfficientFrontierSingle(asset_list.AssetList):
         if not monthly_return:
             target_return = helpers.Float.get_monthly_return_from_annual(target_return)
         ror = self.assets_ror
-        n = ror.shape[1]  # number of assets
-        init_guess = np.repeat(1 / n, n)  # initial weights
+        return self._minimize_monthly_risk(target_return, tolerance, ror, ror.cov(), ror.mean())
 
-        covariance = ror.cov()
-        mean_returns = ror.mean()
+    def _minimize_monthly_risk(
+        self,
+        target_return: float,
+        tolerance: float,
+        ror: pd.DataFrame,
+        covariance: pd.DataFrame,
+        mean_returns: pd.Series,
+    ) -> dict[str, float]:
+        n = ror.shape[1]
+        init_guess = np.repeat(1 / n, n)
 
         def objective_function(w: np.ndarray) -> float:
             return math.sqrt(w.T @ covariance @ w)
@@ -687,7 +693,11 @@ class EfficientFrontierSingle(asset_list.AssetList):
         # start can fail to converge to that vertex of the bounds (scipy 1.18 reports
         # "Inequality constraints incompatible" there). Mirrors the guard in the rebalanced
         # EfficientFrontier.minimize_risk.
-        corner_x = self._single_asset_corner_weights(target_return)
+        corner_x = (
+            self._single_asset_corner_weights(target_return, mean_returns)
+            if type(self) is EfficientFrontierSingle
+            else self._single_asset_corner_weights(target_return)
+        )
         if corner_x is not None:
             corner_risk = objective_function(corner_x)
             if best_x is None or corner_risk < best_risk:
@@ -709,7 +719,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
         point["Risk"] = a_risk
         return point
 
-    def _single_asset_corner_weights(self, target_return: float) -> np.ndarray | None:
+    def _single_asset_corner_weights(self, target_return: float, means: pd.Series | None = None) -> np.ndarray | None:
         """
         Return the 100% single-asset weights whose monthly mean return equals target_return.
 
@@ -720,7 +730,8 @@ class EfficientFrontierSingle(asset_list.AssetList):
         matches the target or the single-asset portfolio is outside the bounds.
         """
         ror = self.assets_ror
-        means = ror.mean()
+        if means is None:
+            means = ror.mean()
         bounds = self.bounds
         for position, ticker in enumerate(ror.columns):
             if not np.isclose(means[ticker], target_return, rtol=0, atol=1e-12):
@@ -848,10 +859,12 @@ class EfficientFrontierSingle(asset_list.AssetList):
         """
         if self._ef_points.empty:
             target_rs = self.mean_return_range
-            rows_list = []  # Collect all rows to concatenate once at the end
-            for x in target_rs:
-                row = self.minimize_risk(x, monthly_return=True)
-                rows_list.append(row)
+            if type(self) is EfficientFrontierSingle and "minimize_risk" not in vars(self):
+                ror = self.assets_ror
+                covariance, means = ror.cov(), ror.mean()
+                rows_list = [self._minimize_monthly_risk(x, 1e-8, ror, covariance, means) for x in target_rs]
+            else:
+                rows_list = [self.minimize_risk(x, monthly_return=True) for x in target_rs]
             df = pd.DataFrame.from_records(rows_list)
             df = helpers.Frame.change_columns_order(df, ["Risk", "Mean return", "CAGR"])
             self._ef_points = df

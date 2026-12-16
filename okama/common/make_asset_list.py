@@ -1,5 +1,6 @@
 from typing import Any  # noqa: I001
 from abc import ABC, abstractmethod
+from functools import cached_property
 import warnings
 from joblib import Parallel, delayed
 
@@ -9,6 +10,7 @@ import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 
 from okama import macro, asset, settings
+from okama.api.data_queries import QueryData
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
 from okama.common.helpers import helpers
@@ -60,31 +62,25 @@ class ListMaker(ABC):
             last_date=last_date,
         )
         (
-            self.first_date,
-            self.last_date,
-            self.newest_asset,
-            self.eldest_asset,
+            self._history_start,
+            self._history_end,
             self.names,
             self.local_names,
             self.currencies,
-            self.assets_first_dates,
-            self.assets_last_dates,
+            self._assets_first_dates,
+            self._assets_last_dates,
             self._assets_ror,
         ) = self._make_list(first_date=first_date, last_date=last_date).values()
-        # TODO: assets_first_date and assets_last_date must take dates from API, not limiting to last_data & first_date
-        # add used currency pares limitations
-        if first_date:
-            self.first_date = max(self.first_date, pd.to_datetime(first_date))
-        self._assets_ror = self._assets_ror[self.first_date :]
-        if last_date:
-            self.last_date = min(self.last_date, pd.to_datetime(last_date))
+        self._requested_first_date = first_date
+        self._requested_last_date = last_date
+        self._dates_loaded = False
         if inflation:
             self.inflation: str = f"{ccy}.INFL"
             self._inflation_instance = macro.Inflation(self.inflation, first_date, last_date)
             self.inflation_first_date: pd.Timestamp = self._inflation_instance.first_date
             self.inflation_last_date: pd.Timestamp = self._inflation_instance.last_date
-            self.first_date = max(self.first_date, self.inflation_first_date)
-            if last_date and self.inflation_last_date.to_period("M") < self.last_date.to_period("M"):
+            self._history_start = max(self._history_start, self.inflation_first_date)
+            if last_date and self.inflation_last_date.to_period("M") < self._history_end.to_period("M"):
                 warnings.warn(
                     f"Requested last_date {pd.to_datetime(last_date):%Y-%m} is shortened by "
                     f"{self.inflation} data ending at {self.inflation_last_date:%Y-%m}. "
@@ -92,13 +88,17 @@ class ListMaker(ABC):
                     UserWarning,
                     stacklevel=2,
                 )
-            self.last_date = min(self.last_date, self.inflation_last_date)
-            self.inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[self.first_date : self.last_date]
+            self._history_end = min(self._history_end, self.inflation_last_date)
+            self.inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[
+                self._history_start : self._history_end
+            ]
             # Add inflation to the date range dict
-            self.assets_first_dates.update({self.inflation: self.inflation_first_date})
-            self.assets_last_dates.update({self.inflation: self.inflation_last_date})
-        self._assets_ror: pd.DataFrame = self._assets_ror[self.first_date : self.last_date]
-        self.period_length: float = round((self.last_date - self.first_date) / np.timedelta64(365, "D"), ndigits=2)
+            self._assets_first_dates.update({self.inflation: self.inflation_first_date})
+            self._assets_last_dates.update({self.inflation: self.inflation_last_date})
+        self._assets_ror: pd.DataFrame = self._assets_ror[self._history_start : self._history_end]
+        self.period_length: float = round(
+            (self._history_end - self._history_start) / np.timedelta64(365, "D"), ndigits=2
+        )
         self.pl = settings.PeriodLength(
             self._assets_ror.shape[0] // settings._MONTHS_PER_YEAR,
             self._assets_ror.shape[0] % settings._MONTHS_PER_YEAR,
@@ -106,6 +106,60 @@ class ListMaker(ABC):
         self._pl_txt = f"{self.pl.years} years, {self.pl.months} months"
         self._dividend_yield: pd.DataFrame = pd.DataFrame(dtype=float)
         self._assets_dividends_ts: pd.DataFrame = pd.DataFrame(dtype=float)
+
+    @property
+    def first_date(self) -> pd.Timestamp:
+        return self._history_start
+
+    @first_date.setter
+    def first_date(self, value: pd.Timestamp) -> None:
+        self._history_start = value
+
+    @property
+    def last_date(self) -> pd.Timestamp:
+        return self._history_end
+
+    @last_date.setter
+    def last_date(self, value: pd.Timestamp) -> None:
+        self._history_end = value
+
+    def _load_history_dates(self) -> None:
+        if self._dates_loaded:
+            return
+        for symbol, item in [*self.asset_obj_dict.items(), (self._currency.ticker, self._currency)]:
+            if getattr(item, "_first_date", None) or getattr(item, "_last_date", None):
+                history = QueryData.get_ror(item.symbol)
+                self._assets_first_dates[symbol] = history.index[0].to_timestamp()
+                self._assets_last_dates[symbol] = history.index[-1].to_timestamp()
+        if hasattr(self, "inflation") and (self._requested_first_date or self._requested_last_date):
+            inflation = QueryData.get_macro_ts(self.inflation, None, None)
+            self._assets_first_dates[self.inflation] = inflation.index[0].to_timestamp()
+            self._assets_last_dates[self.inflation] = inflation.index[-1].to_timestamp()
+        self._assets_first_dates = dict(sorted(self._assets_first_dates.items(), key=lambda pair: pair[1]))
+        self._assets_last_dates = dict(sorted(self._assets_last_dates.items(), key=lambda pair: pair[1]))
+        self._dates_loaded = True
+
+    @property
+    def newest_asset(self) -> str:
+        """Asset or base currency with the latest first return."""
+        return next(key for key in reversed(self.assets_first_dates) if key != getattr(self, "inflation", None))
+
+    @property
+    def eldest_asset(self) -> str:
+        """Asset or base currency with the earliest first return."""
+        return next(key for key in self.assets_first_dates if key != getattr(self, "inflation", None))
+
+    @property
+    def assets_first_dates(self) -> dict[str, pd.Timestamp]:
+        """First available monthly returns, independent of the selected window."""
+        self._load_history_dates()
+        return self._assets_first_dates
+
+    @property
+    def assets_last_dates(self) -> dict[str, pd.Timestamp]:
+        """Last available monthly returns, independent of the selected window."""
+        self._load_history_dates()
+        return self._assets_last_dates
 
     def __iter__(self):
         return iter(self.asset_obj_dict.values())
@@ -157,80 +211,47 @@ class ListMaker(ABC):
         return "ticker" if ticker_names else "name"
 
     @staticmethod
+    def _validate_asset_history(item: Any) -> None:
+        """Require three months of history in both the metadata and the actual returns."""
+        period = getattr(item, "pl", None)
+        months = getattr(period, "months", None)
+        if getattr(period, "years", None) == 0 and months is not None and months < 3:
+            raise ShortPeriodLengthError(f"{item.symbol} period length is {months}. It should be at least 3 months.")
+
+        returns = item.ror
+        try:
+            count = len(returns)
+        except TypeError:
+            count = 0
+        if count < 3:
+            raise ShortPeriodLengthError(f"{item.symbol} period length is {count}. It should be at least 3 months.")
+
+    @staticmethod
     def _get_asset_obj_dict(
         ls: list,
         first_date: str | None = None,
         last_date: str | None = None,
-    ) -> dict:
-        """
-        Create a dictionary of Asset objects from a list of symbols or Asset-like objects.
+    ) -> dict[str, Any]:
+        """Load symbols and validate ready assets, preserving input order by symbol."""
 
-        Parameters
-        ----------
-        ls : list
-            List of symbols or Asset-like objects.
-        first_date : str, optional
-            First date for the assets.
-        last_date : str, optional
-            Last date for the assets.
+        def load(item: Any) -> Any:
+            if not hasattr(item, "symbol"):
+                item = asset.Asset(item, first_date=first_date, last_date=last_date)
+            ListMaker._validate_asset_history(item)
+            return item
 
-        Returns
-        -------
-        dict
-            Dictionary of Asset objects with symbols as keys.
-
-        Raises
-        ------
-        ShortPeriodLengthError
-            If an asset's historical data period is too short (less than 3 months).
-        """
-
-        def get_item(symbol):
-            asset_item = (
-                symbol
-                if hasattr(symbol, "symbol") and hasattr(symbol, "ror")
-                else asset.Asset(symbol, first_date=first_date, last_date=last_date)
-            )
-            # Primary guard: use asset_item.pl when available
-            try:
-                if asset_item.pl.years == 0 and asset_item.pl.months <= 2:
-                    raise ShortPeriodLengthError(
-                        f"{asset_item.symbol} period length is {asset_item.pl.months}. It should be at least 3 months."
-                    )
-            except AttributeError:
-                # Fallback guard: if pl is missing or malformed, use the length of ror series
-                pass
-
-            # Additional robust guard: ensure at least 3 monthly observations in ror
-            try:
-                ror_len = len(asset_item.ror)
-            except Exception:
-                ror_len = 0
-            # Only enforce if pl did not already trigger; allow both to be consistent
-            if ror_len < 3:
-                # Try to provide a meaningful months value in the message
-                months_msg = getattr(getattr(asset_item, "pl", None), "months", ror_len)
-                raise ShortPeriodLengthError(
-                    f"{asset_item.symbol} period length is {months_msg}. It should be at least 3 months."
-                )
-            return asset_item
-
-        # For a single item avoid parallel overhead and ensure exceptions propagate directly
-        if len(ls) == 1:
-            obj = get_item(ls[0])
-            return {obj.symbol: obj}
-        if all(hasattr(item, "symbol") and hasattr(item, "ror") for item in ls):
-            # Ready objects only need validation; keep threading for symbol I/O.
-            asset_obj_list = [get_item(item) for item in ls]
-        else:
+        # Only batches containing symbols benefit from concurrent I/O.
+        if len(ls) > 1 and any(not hasattr(item, "symbol") for item in ls):
             scope = _get_request_scope()
 
-            def scoped_get_item(symbol: str | type) -> Any:
+            def scoped_load(item: Any) -> Any:
                 with _bind_request_scope(scope):
-                    return get_item(symbol)
+                    return load(item)
 
-            asset_obj_list = Parallel(n_jobs=-1, backend="threading")(delayed(scoped_get_item)(s) for s in ls)
-        return {obj.symbol: obj for obj in asset_obj_list}
+            objects = Parallel(n_jobs=-1, backend="threading")(delayed(scoped_load)(item) for item in ls)
+        else:
+            objects = map(load, ls)
+        return {obj.symbol: obj for obj in objects}
 
     def _make_list(self, first_date: str | None, last_date: str | None) -> dict:
         """
@@ -264,13 +285,14 @@ class ListMaker(ABC):
         input_last_date = pd.to_datetime(last_date) if last_date else None
 
         # Collect all rate of return series first, then concatenate once (more efficient)
+        fx_cache: dict[tuple[str, pd.Timestamp, pd.Timestamp], asset.Asset] = {}
         ror_series_list: list[pd.Series] = []
         for asset_item in self.asset_obj_dict.values():
             # get asset own first and last dates
             asset_own_first_date = asset_item.first_date
             asset_own_last_date = asset_item.last_date
 
-            ror_series = self._make_ror(asset_item, base_currency_ticker)
+            ror_series = self._make_ror(asset_item, base_currency_ticker, fx_cache)
             if ror_series.empty:
                 raise ShortPeriodLengthError(f"No monthly returns in {base_currency_ticker} for {asset_item.symbol}.")
             ror_series_list.append(ror_series)
@@ -311,10 +333,6 @@ class ListMaker(ABC):
         list_first_date = max(x for x in first_date_list if x is not None)
         list_last_date = min(x for x in last_date_list if x is not None)
 
-        # range of last and first dates not limited by AssetList first_date & last_date parameters
-        own_first_dates_sorted: list = sorted(own_first_dates.items(), key=lambda y: y[1])
-        own_last_dates_sorted: list = sorted(own_last_dates.items(), key=lambda y: y[1])
-
         if isinstance(df, pd.Series):
             # required to convert Series to DataFrame for single asset list
             df = df.to_frame()
@@ -323,17 +341,20 @@ class ListMaker(ABC):
         return {
             "first_date": list_first_date,
             "last_date": list_last_date,
-            "newest_asset": own_first_dates_sorted[-1][0],
-            "eldest_asset": own_first_dates_sorted[0][0],
             "names_dict": names,
             "local_names_dict": local_names,
             "currencies_dict": currencies,
-            "own_first_dates_sorted": dict(own_first_dates_sorted),
-            "own_last_dates_sorted": dict(own_last_dates_sorted),
+            "own_first_dates": own_first_dates,
+            "own_last_dates": own_last_dates,
             "ror": df,
         }
 
-    def _make_ror(self, list_asset: asset.Asset, base_currency_name: str) -> pd.Series:
+    def _make_ror(
+        self,
+        list_asset: asset.Asset,
+        base_currency_name: str,
+        fx_cache: dict[tuple[str, pd.Timestamp, pd.Timestamp], asset.Asset],
+    ) -> pd.Series:
         """
         Make asset rate of return time series.
 
@@ -343,6 +364,8 @@ class ListMaker(ABC):
             Asset object.
         base_currency_name : str
             Name of the base currency.
+        fx_cache : dict
+            Exchange rates for identical windows within this construction.
 
         Returns
         -------
@@ -353,16 +376,16 @@ class ListMaker(ABC):
         if asset_currency_name == base_currency_name:
             ror = list_asset.ror
         else:
-            try:
-                asset_currency = asset.Asset(
-                    symbol=f"{asset_currency_name}{base_currency_name}.FX",
-                    first_date=list_asset.first_date,
-                    last_date=list_asset.last_date,
-                )
-            except SymbolNotFoundError as error:
-                error.asset_symbol = list_asset.symbol
-                error.target_currency = base_currency_name
-                raise
+            symbol = f"{asset_currency_name}{base_currency_name}.FX"
+            key = (symbol, list_asset.first_date, list_asset.last_date)
+            if key not in fx_cache:
+                try:
+                    fx_cache[key] = asset.Asset(symbol=symbol, first_date=key[1], last_date=key[2])
+                except SymbolNotFoundError as error:
+                    error.asset_symbol = list_asset.symbol
+                    error.target_currency = base_currency_name
+                    raise
+            asset_currency = fx_cache[key]
             ror = self._adjust_ror_to_currency(returns=list_asset.ror, asset_currency=asset_currency)
         return ror
 
@@ -393,7 +416,9 @@ class ListMaker(ABC):
         x = x.rename(returns.name)
         return x
 
-    def _adjust_price_to_currency_monthly(self, price: pd.Series, asset_currency: str) -> pd.Series:
+    def _adjust_price_to_currency_monthly(
+        self, price: pd.Series, asset_currency: str, fx_rates: dict[str, pd.Series] | None = None
+    ) -> pd.Series:
         """
         Adjust monthly time series of dividends or close values to a base currency.
 
@@ -403,6 +428,8 @@ class ListMaker(ABC):
             Price time series.
         asset_currency : str
             Currency of the asset.
+        fx_rates : dict, optional
+            Monthly exchange rates shared within this calculation.
 
         Returns
         -------
@@ -410,10 +437,11 @@ class ListMaker(ABC):
             Adjusted price time series.
         """
         ccy_symbol = f"{asset_currency}{self.currency}.FX"
-        currency_rate = asset.Asset(
-            ccy_symbol, first_date=self.first_date, last_date=self.last_date
-        ).close_monthly.to_frame()
-        merged = price.to_frame().join(currency_rate, how="left")
+        if fx_rates is None:
+            fx_rates = {}
+        if ccy_symbol not in fx_rates:
+            fx_rates[ccy_symbol] = QueryData.get_close(ccy_symbol, period="M")
+        merged = price.to_frame().join(fx_rates[ccy_symbol], how="left")
         if merged.isnull().values.any():
             # can happen if the first value is missing
             merged = merged.bfill()
@@ -470,7 +498,15 @@ class ListMaker(ABC):
         if period > self.pl.years:
             raise ValueError(f"'period' ({period}) is beyond historical data range ({self.period_length}).")
 
-    def _get_single_asset_dividends(self, tick: str, remove_forecast: bool = True) -> pd.Series:
+    @cached_property
+    def _dividend_padding(self) -> pd.Series:
+        """Share the zero-filled monthly calendar across all assets in this list."""
+        index = pd.date_range(start=self.first_date, end=self.last_date, freq="MS")
+        return pd.Series(0, index=index.to_period("M"))
+
+    def _get_single_asset_dividends(
+        self, tick: str, remove_forecast: bool = True, fx_rates: dict[str, pd.Series] | None = None
+    ) -> pd.Series:
         """
         Get monthly dividend time series for a single symbol and adjust to the currency.
 
@@ -480,6 +516,8 @@ class ListMaker(ABC):
             Asset symbol.
         remove_forecast : bool, default True
             If True, remove forecasted (future) data.
+        fx_rates : dict, optional
+            Monthly exchange rates shared within this calculation.
 
         Returns
         -------
@@ -489,16 +527,15 @@ class ListMaker(ABC):
         asset = self.asset_obj_dict[tick]
         s = asset.dividends[self.first_date : self.last_date]
         if asset.currency != self.currency:
-            s = self._adjust_price_to_currency_monthly(s, asset.currency)
+            s = self._adjust_price_to_currency_monthly(s, asset.currency, fx_rates)
         if remove_forecast:
             s = s[: pd.Period.now("M")]
-        # Create time series with zeros to pad the empty spaces in dividends time series
-        index = pd.date_range(start=self.first_date, end=self.last_date, freq="MS")  # 'MS' to include the last period
-        period = index.to_period("M")
-        pad_s = pd.Series(data=0, index=period)
-        return s.add(pad_s, fill_value=0)
+        return s.add(self._dividend_padding, fill_value=0)
 
-    def _get_assets_dividends(self, remove_forecast=True) -> pd.DataFrame:
+    @data_request_scope()
+    def _get_assets_dividends(
+        self, remove_forecast: bool = True, fx_rates: dict[str, pd.Series] | None = None
+    ) -> pd.DataFrame:
         """
         Get monthly dividend time series for all assets. Dividend values are adjusted to base currency.
 
@@ -506,19 +543,27 @@ class ListMaker(ABC):
         ----------
         remove_forecast : bool, default True
             If True, all forecasted (future) data is removed from the time series.
+        fx_rates : dict, optional
+            Monthly exchange rates shared within this calculation.
 
         Returns
         -------
         pd.DataFrame
             Monthly dividend time series for all assets.
         """
-        if self._assets_dividends_ts.empty:
-            dic = {}
-            for tick in self.symbols:
-                s = self._get_single_asset_dividends(tick, remove_forecast=remove_forecast)
-                dic[tick] = s
-            self._assets_dividends_ts = pd.DataFrame(dic)
-        return self._assets_dividends_ts
+        if remove_forecast and not self._assets_dividends_ts.empty:
+            return self._assets_dividends_ts
+        if fx_rates is None:
+            fx_rates = {}
+        dividends = pd.DataFrame(
+            {
+                tick: self._get_single_asset_dividends(tick, remove_forecast=remove_forecast, fx_rates=fx_rates)
+                for tick in self.symbols
+            }
+        )
+        if remove_forecast:
+            self._assets_dividends_ts = dividends
+        return dividends
 
     def _make_real_return_time_series(self, df: pd.DataFrame) -> pd.DataFrame:
         """
@@ -548,6 +593,7 @@ class ListMaker(ABC):
         return df
 
     @property
+    @data_request_scope()
     def _assets_dividend_yield(self) -> pd.DataFrame:
         """
         Calculate last twelve months (LTM) dividend yield time series (monthly) for each asset.
@@ -566,14 +612,17 @@ class ListMaker(ABC):
         """
         if self._dividend_yield.empty:
             frame = {}
-            df = self._get_assets_dividends(remove_forecast=True)
+            fx_rates: dict[str, pd.Series] = {}
+            df = self._get_assets_dividends(fx_rates=fx_rates)
             for tick in self.symbols:
                 div_monthly = df[tick]
                 if div_monthly.sum() != 0:
                     asset = self.asset_obj_dict[tick]
                     price_monthly_ts = asset.close_monthly.loc[self.first_date : self.last_date]
                     if asset.currency != self.currency:
-                        price_monthly_ts = self._adjust_price_to_currency_monthly(price_monthly_ts, asset.currency)
+                        price_monthly_ts = self._adjust_price_to_currency_monthly(
+                            price_monthly_ts, asset.currency, fx_rates
+                        )
                 else:
                     # skipping prices if no dividends
                     div_yield = div_monthly
@@ -668,12 +717,16 @@ class ListMaker(ABC):
         >>> al.assets_close_monthly.plot()
         >>> plt.show()
         """
-        series_list = []  # Collect all series to concatenate once at the end
+        return self._get_assets_close_monthly({})
+
+    @data_request_scope()
+    def _get_assets_close_monthly(self, fx_rates: dict[str, pd.Series]) -> pd.DataFrame:
+        series_list = []
         for x in self.asset_obj_dict.values():
             series = (
                 x.close_monthly
                 if x.currency == self.currency
-                else self._adjust_price_to_currency_monthly(x.close_monthly, x.currency)
+                else self._adjust_price_to_currency_monthly(x.close_monthly, x.currency, fx_rates)
             )
             series = series.rename(x.symbol)
             series_list.append(series)

@@ -364,11 +364,8 @@ class Frame:
         if threshold > 1 or threshold < 0:
             raise ValueError("threshold must be in range from 0 to 1.")
         if threshold:
-            fv = (
-                wealth_series.iloc[0]
-                * pd.Series(1.0 + discount_rate / 12, index=wealth_series.index).shift(1).cumprod()
-            )
-            fv.iloc[0] = wealth_series.iloc[0]
+            monthly_factor = (1 + discount_rate) ** (1 / settings._MONTHS_PER_YEAR)
+            fv = wealth_series.iloc[0] * monthly_factor ** np.arange(len(wealth_series))
             condition = wealth_series <= fv * threshold
         else:
             condition = wealth_series <= 0
@@ -388,7 +385,8 @@ class Frame:
         values = wealth.to_numpy(dtype=float)
         n_rows = values.shape[0]
         if threshold:
-            factors = (1.0 + discount_rate / 12) ** np.arange(n_rows)
+            monthly_factor = (1 + discount_rate) ** (1 / settings._MONTHS_PER_YEAR)
+            factors = monthly_factor ** np.arange(n_rows)
             voided = values <= values[0] * factors[:, None] * threshold
         else:
             voided = values <= 0
@@ -466,7 +464,8 @@ class Frame:
         Get drawdowns from return time series.
         """
         wealth_index = 1000 * (1 + ror).cumprod()
-        return Frame.get_drawdowns_from_wealth(wealth_index)
+        peaks = wealth_index.cummax().clip(lower=1000)
+        return (wealth_index - peaks) / peaks
 
     @staticmethod
     def get_drawdowns_from_wealth(wealth: pd.DataFrame | pd.Series) -> pd.DataFrame | pd.Series:

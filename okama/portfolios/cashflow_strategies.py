@@ -26,7 +26,7 @@ class CashFlow:
         parent: core.Portfolio,
         frequency: str | None = "none",
         initial_investment: float = 1000.0,
-        time_series_dic: dict = {},  # noqa: B006
+        time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
     ):
         """
@@ -50,7 +50,7 @@ class CashFlow:
         self._initial_investment = initial_investment
         self._pandas_frequency = settings.frequency_mapping.get(self.frequency)
         self.time_series = pd.Series(dtype=float)
-        self.time_series_dic = time_series_dic
+        self.time_series_dic = {} if time_series_dic is None else time_series_dic
         self.time_series_discounted_values = time_series_discounted_values
 
     @property
@@ -122,9 +122,8 @@ class CashFlow:
     @property
     def time_series_dic(self) -> dict:
         """
-        Cash flow time series in form of dictionary.
-
-        Negative number corresponds to withdrawals, positive number corresponds to contributions.
+        Extra cash flows by date, also available as extra_cashflow_ts.
+        Use negative amounts for withdrawals and positive amounts for contributions.
         In a FinPlan, keys are matched against the owning stage's month index for
         the selected forecast or historical backtest calendar; they are not merged
         into the plan's index. Use dates within that stage's calculation window.
@@ -137,7 +136,7 @@ class CashFlow:
         >>> # create simple dictionary with cash flow amounts and dates
         >>> d = {"2018-02": 2_000, "2024-03": -4_000}
         >>> ts = ok.TimeSeriesStrategy(pf)  # create TimeSeresStrategy linked to the portfolio
-        >>> ts.time_series_dic = d  # use the dictionary to set cash flow
+        >>> ts.extra_cashflow_ts = d  # set dated withdrawals and contributions
         >>> ts.initial_investment = 1_000  # add initial investments size (optional)
         >>> # Assign the strategy to Portfolio
         >>> pf.dcf.cashflow_parameters = ts
@@ -145,7 +144,6 @@ class CashFlow:
         >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
         >>> plt.show()
         """
-        # TODO: rename to extra_cashflow_ts
         return self._time_series_dic
 
     @time_series_dic.setter
@@ -157,6 +155,8 @@ class CashFlow:
             raise TypeError("time_series_dic must be a dictionary.")
         self._make_series_from_dic()
 
+    extra_cashflow_ts = time_series_dic
+
     def _make_series_from_dic(self):
         """
         Create cash flow time series in form of Pandas.Series.
@@ -165,6 +165,19 @@ class CashFlow:
         self.time_series.index = pd.to_datetime(self.time_series.index).to_period("M")
         self.time_series = self.time_series.sort_index()
         self.time_series.name = "cashflow_ts"
+
+    def _set_indexation(self, indexation: str | float | None) -> None:
+        if indexation is None or indexation == "inflation":
+            if hasattr(self.portfolio, "inflation"):
+                indexation = self.portfolio.get_cagr().iloc[-1].loc[self.portfolio.inflation]
+            elif indexation == "inflation":
+                raise ValueError("There is no information about historical inflation. Set inflation=True to calculate.")
+            else:
+                indexation = settings.DEFAULT_DISCOUNT_RATE
+        else:
+            validators.validate_real("indexation", indexation)
+        self._indexation = indexation
+        self._clear_cf_cache()
 
     def _clear_cf_cache(self):
         if hasattr(self.parent, "dcf"):
@@ -208,7 +221,7 @@ class IndexationStrategy(CashFlow):
         parent: core.Portfolio,
         frequency: str | None = "none",
         initial_investment: float = 1000.0,
-        time_series_dic: dict = {},  # noqa: B006
+        time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
         amount: float = 0,
         indexation: str | float | None = None,
@@ -294,17 +307,8 @@ class IndexationStrategy(CashFlow):
         return self._indexation
 
     @indexation.setter
-    def indexation(self, indexation: float | None):
-        if indexation in [None, "inflation"] and hasattr(self.portfolio, "inflation"):
-            self._indexation = self.portfolio.get_cagr().iloc[-1].loc[self.portfolio.inflation]
-        elif indexation == "inflation" and not hasattr(self.portfolio, "inflation"):
-            raise ValueError("There is no information about historical inflation. Set inflation=True to calculate.")
-        elif indexation is None and not hasattr(self.portfolio, "inflation"):
-            self._indexation = settings.DEFAULT_DISCOUNT_RATE
-        else:
-            validators.validate_real("indexation", indexation)
-            self._clear_cf_cache()
-            self._indexation = indexation
+    def indexation(self, indexation: str | float | None) -> None:
+        self._set_indexation(indexation)
 
 
 class PercentageStrategy(CashFlow):
@@ -349,7 +353,7 @@ class PercentageStrategy(CashFlow):
         parent: core.Portfolio,
         frequency: str | None = "none",
         initial_investment: float = 1000.0,
-        time_series_dic: dict = {},  # noqa: B006
+        time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
         percentage: float = 0.0,
     ):
@@ -448,7 +452,7 @@ class TimeSeriesStrategy(CashFlow):
         self,
         parent: core.Portfolio,
         initial_investment: float = 0,
-        time_series_dic: dict = {},  # noqa: B006
+        time_series_dic: dict | None = None,
         time_series_discounted_values: bool = True,
     ):
         super().__init__(
@@ -536,7 +540,7 @@ class VanguardDynamicSpending(PercentageStrategy):
         self,
         parent: core.Portfolio,
         initial_investment: float = 1000.0,
-        time_series_dic: dict = {},  # noqa: B006
+        time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
         percentage: float = 0.0,
         min_max_annual_withdrawals: tuple[float, float] | None = None,
@@ -722,17 +726,8 @@ class VanguardDynamicSpending(PercentageStrategy):
         return self._indexation
 
     @indexation.setter
-    def indexation(self, indexation: float | None):
-        if indexation in [None, "inflation"] and hasattr(self.portfolio, "inflation"):
-            self._indexation = self.portfolio.get_cagr().iloc[-1].loc[self.portfolio.inflation]
-        elif indexation == "inflation" and not hasattr(self.portfolio, "inflation"):
-            raise ValueError("There is no information about historical inflation. Set inflation=True to calculate.")
-        elif indexation is None and not hasattr(self.portfolio, "inflation"):
-            self._indexation = settings.DEFAULT_DISCOUNT_RATE
-        else:
-            validators.validate_real("indexation", indexation)
-            self._clear_cf_cache()
-            self._indexation = indexation
+    def indexation(self, indexation: str | float | None) -> None:
+        self._set_indexation(indexation)
 
     def _calculate_withdrawal_size(  # noqa: C901
         self, last_withdrawal: float, balance: float, number_of_periods: int
@@ -885,14 +880,11 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         parent: core.Portfolio,
         frequency: str | None = "year",
         initial_investment: float = 1000.0,
-        time_series_dic: dict = {},  # noqa: B006
+        time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
         amount: float = 0.0,
         indexation: str | float | None = None,
-        crash_threshold_reduction: list[tuple[float, float]] = [  # noqa: B006
-            (0.20, 0.40),
-            (0.50, 1),
-        ],
+        crash_threshold_reduction: list[tuple[float, float]] | None = None,
     ):
         super().__init__(
             parent=parent,
@@ -903,8 +895,9 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
             amount=amount,
             indexation=indexation,
         )
-        self._crash_threshold_reduction_series = None
         self.portfolio = self.parent
+        if crash_threshold_reduction is None:
+            crash_threshold_reduction = [(0.20, 0.40), (0.50, 1)]
         self._crash_threshold_reduction = crash_threshold_reduction
         self._crash_threshold_reduction_series = self.make_series_from_list(self.crash_threshold_reduction)
 

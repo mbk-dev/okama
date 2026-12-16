@@ -275,3 +275,67 @@ class ScalarOptimizer(EfficientFrontierSingle):
         point["CAGR"] = cagr
         point["Risk"] = a_risk
         return point
+
+
+class ScalarMDP(EfficientFrontierSingle):
+    """Frozen MDP implementation from b093887, before statistics reuse."""
+
+    def get_most_diversified_portfolio(
+        self,
+        target_return: float | None = None,
+        monthly_return: bool = False,
+    ) -> dict:
+        if (not monthly_return) and (target_return is not None):
+            target_return = helpers.Float.get_monthly_return_from_annual(target_return)
+        ror = self.assets_ror
+        n = self.assets_ror.shape[1]
+        init_guess = np.repeat(1 / n, n)
+
+        def objective_function(w: np.ndarray) -> float:
+            # Diversification Ratio
+            assets_risk = ror.std()
+            assets_mean_return = self.assets_ror.mean()
+            assets_annualized_risk = helpers.Float.annualize_risk(assets_risk, assets_mean_return)
+            weights = np.asarray(w)
+            assets_sigma_weighted_sum = weights.T @ assets_annualized_risk
+
+            portfolio_ror = helpers.Frame.get_portfolio_return_ts(w, ror)
+            portfolio_mean_return_monthly = helpers.Frame.get_portfolio_mean_return(w, ror)
+            portfolio_risk_monthly = portfolio_ror.std()
+
+            objective_function.annual_risk = helpers.Float.annualize_risk(
+                portfolio_risk_monthly, portfolio_mean_return_monthly
+            )
+            objective_function.annual_mean_return = helpers.Float.annualize_return(portfolio_mean_return_monthly)
+            return -assets_sigma_weighted_sum / objective_function.annual_risk
+
+        # construct the constraints
+        weights_sum_to_1 = {"type": "eq", "fun": lambda weights: np.sum(weights) - 1}
+        return_is_target = {
+            "type": "eq",
+            "fun": lambda weights: target_return - helpers.Frame.get_portfolio_mean_return(weights, ror),
+        }
+        constraints = (weights_sum_to_1,) if target_return is None else (weights_sum_to_1, return_is_target)
+
+        # set optimizer
+        weights = minimize(
+            objective_function,
+            init_guess,
+            method="SLSQP",
+            options={"disp": False},
+            constraints=constraints,
+            bounds=self.bounds,
+        )
+        if weights.success:
+            # CAGR calculation
+            portfolio_return_ts = helpers.Frame.get_portfolio_return_ts(weights.x, ror)
+            cagr = helpers.Frame.get_cagr(portfolio_return_ts)
+            asset_labels = self.get_assets_tickers()
+            point = dict(zip(asset_labels, weights.x))  # noqa: B905
+            point["Mean return"] = objective_function.annual_mean_return
+            point["CAGR"] = cagr
+            point["Risk"] = objective_function.annual_risk
+            point["Diversification ratio"] = -weights.fun
+            return point
+        else:
+            raise RuntimeError("No solutions were found")

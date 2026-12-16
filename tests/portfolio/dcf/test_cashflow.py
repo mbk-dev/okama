@@ -343,3 +343,38 @@ def test_indexation_amount_retains_numeric_validation(pf_ab_monthly, amount) -> 
     strategy = ok.IndexationStrategy(pf_ab_monthly)
     with pytest.raises(TypeError, match="amount should be a Real number"):
         strategy.amount = amount
+
+
+@pytest.mark.parametrize(
+    "strategy",
+    [
+        ok.IndexationStrategy,
+        ok.PercentageStrategy,
+        ok.TimeSeriesStrategy,
+        ok.VanguardDynamicSpending,
+        ok.CutWithdrawalsIfDrawdown,
+    ],
+)
+def test_default_payments_are_independent(pf_ab_monthly: ok.Portfolio, strategy: type) -> None:
+    first = strategy(pf_ab_monthly)
+    second = strategy(pf_ab_monthly)
+    assert first.time_series_dic is not second.time_series_dic
+
+
+@pytest.mark.parametrize("strategy", [ok.IndexationStrategy, ok.VanguardDynamicSpending])
+def test_reset_indexation_invalidates_cached_wealth(pf_ab_monthly: ok.Portfolio, strategy: type) -> None:
+    flow = strategy(pf_ab_monthly, indexation=0.12)
+    dcf = pf_ab_monthly.dcf
+    dcf.cashflow_parameters = flow
+    dcf.wealth_index(discounting="fv")
+    assert not dcf._wealth_index_fv.empty
+
+    flow.indexation = None
+
+    assert dcf._wealth_index_fv.empty
+
+
+def test_default_drawdown_thresholds_are_independent(pf_ab_monthly: ok.Portfolio) -> None:
+    first = ok.CutWithdrawalsIfDrawdown(pf_ab_monthly)
+    second = ok.CutWithdrawalsIfDrawdown(pf_ab_monthly)
+    assert first.crash_threshold_reduction is not second.crash_threshold_reduction

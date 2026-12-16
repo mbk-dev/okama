@@ -11,6 +11,7 @@ import scipy.stats
 
 import okama.portfolios.dcf as dcf
 from okama import settings
+from okama.api.request_scope import data_request_scope
 from okama.common.helpers.rebalancing import Rebalance
 from okama.common import make_asset_list, validators
 from okama.common.helpers import helpers, ratios
@@ -19,56 +20,31 @@ from okama.asset_list import AssetList
 
 class Portfolio(make_asset_list.ListMaker):
     """
-    Investment portfolio.
+    Investment portfolio with target weights and a rebalancing strategy.
 
-    An investment portfolio is a type of financial asset (same as stocks, ETFs, mutual funds, currencies, etc.).
-    The arguments are similar to `AssetList`, but `Portfolio` additionally has:
-
-    - `weights`
-    - `rebalancing_strategy`
-    - `symbol`
-
-    Portfolio is defined by the investment strategy, which includes:
-
-    - asset allocation (financial assets and their proportions in the portfolio)
-    - the rebalancing strategy (`rebalancing_strategy` parameter)
-
-    Rebalancing is the action of bringing the portfolio that has deviated away from the original target asset
-    allocation back into line. After rebalancing, the portfolio assets have the original weights.
+    Assign to first_date, last_date or currency (alias ccy) to reload returns.
+    Set either date to None to restore the available bound. Weights, rebalancing
+    and configured cash flows are preserved. Amounts stay in the same numeric units.
 
     Parameters
     ----------
     assets : list, default None
-        List of assets. Could include tickers or asset-like objects (`Asset`, `Portfolio`).
-        If None, a single-asset list with a default ticker is used.
+        Tickers or asset-like objects (Asset or Portfolio). Defaults to the configured ticker.
     first_date : str, default None
-        First date of monthly return time series.
-        If None, the first date is calculated automatically as the oldest available date for the listed assets.
+        First month of returns. Defaults to the earliest common month.
     last_date : str, default None
-        Last date of monthly return time series.
-        If None, the last date is calculated automatically as the newest available date for the listed assets.
+        Last month of returns. Defaults to the latest common month.
     ccy : str, default 'USD'
-        Base currency for the list of assets. All risk metrics and returns are adjusted to the base currency.
+        Base currency for returns and risk metrics.
     inflation : bool, default True
-        Defines whether to take inflation data into account in the calculations.
-        Including inflation could limit available data (`first_date`, `last_date`)
-        as the inflation data is usually published with a one-month delay.
-        With `inflation=False`, some properties like real return are not available.
+        Include inflation for real returns. Publication delays may shorten the history.
     weights : list of float, default None
-        List of asset weights.
-        The weight of an asset is the percent of an investment portfolio that corresponds to the asset.
-        If None, an equally weighted portfolio is created (all weights are equal).
+        Target asset proportions. Defaults to equal weights.
     rebalancing_strategy : Rebalance, default Rebalance(period="month")
-        Rebalancing strategy for an investment portfolio. The strategy is defined by:
-
-        - period (rebalancing frequency): predetermined time intervals when the investor rebalances the portfolio.
-          If "none", asset weights are not rebalanced.
-        - abs_deviation: the absolute deviation allowed for the asset weights in the portfolio.
-        - rel_deviation: the relative deviation allowed for the asset weights in the portfolio.
+        Restore target weights at the specified frequency or deviation limits
+        (abs_deviation and rel_deviation). Use period="none" for no rebalancing.
     symbol : str, default None
-        Text symbol of portfolio. It is similar to tickers but have a namespace information.
-        Portfolio symbol must end with .PF (all_weather_portfolio.PF).
-        If None, a random symbol is generated (portfolio_7802.PF).
+        Portfolio identifier ending in .PF, generated randomly if omitted.
     """
 
     def __init__(
@@ -94,6 +70,7 @@ class Portfolio(make_asset_list.ListMaker):
         self.rebalancing_strategy = rebalancing_strategy
         self.symbol = symbol or f"portfolio_{randint(1000, 9999)}.PF"
         self._ror = pd.DataFrame(dtype=float)
+        self._history_revision = 0
         self.dcf = dcf.PortfolioDCF(self)
 
     def __repr__(self):
@@ -127,7 +104,35 @@ class Portfolio(make_asset_list.ListMaker):
         except AttributeError:
             pass
 
-    # todo: add setters for dates and ccy
+    def _reload_history(self, first_date: str | None, last_date: str | None, ccy: str) -> None:
+        # Load before replacing state so failed requests leave the portfolio intact.
+        history = AssetList(
+            self._assets, first_date=first_date, last_date=last_date, ccy=ccy, inflation=hasattr(self, "inflation")
+        )
+        if history.assets_ror.empty:
+            raise ValueError("No common return observations in the selected date range.")
+        returns = self._calculate_returns(history.assets_ror)
+        self.__dict__.update(vars(history))
+        self.__dict__.pop("_dividend_padding", None)
+        self._clear_cache()
+        self.dcf.mc._clear_cf_cache()
+        self._ror = returns
+        self.dcf.mc.ror = returns
+        self._history_revision += 1
+
+    @make_asset_list.ListMaker.first_date.setter
+    def first_date(self, value: str | None) -> None:
+        self._reload_history(value, self._requested_last_date, self.currency)
+
+    @make_asset_list.ListMaker.last_date.setter
+    def last_date(self, value: str | None) -> None:
+        self._reload_history(self._requested_first_date, value, self.currency)
+
+    @make_asset_list.ListMaker.currency.setter
+    def currency(self, value: str) -> None:
+        self._reload_history(self._requested_first_date, self._requested_last_date, value)
+
+    ccy = currency
 
     @property
     def weights(self) -> list | tuple:
@@ -388,14 +393,15 @@ class Portfolio(make_asset_list.ListMaker):
         >>> plt.show()
         """
         if self._ror.empty:
-            if not self._condition_for_rebalancing:
-                # Fast calculation
-                s = helpers.Frame.get_portfolio_return_ts(self.weights, self.assets_ror)
-            else:
-                s = self.rebalancing_strategy.return_ror_ts(self.weights, self.assets_ror)
-            s = s.rename(self.symbol)
-            self._ror = s
+            self._ror = self._calculate_returns(self.assets_ror)
         return self._ror
+
+    def _calculate_returns(self, returns: pd.DataFrame) -> pd.Series:
+        if self._condition_for_rebalancing:
+            series = self.rebalancing_strategy.return_ror_ts(self.weights, returns)
+        else:
+            series = helpers.Frame.get_portfolio_return_ts(self.weights, returns)
+        return series.rename(self.symbol)
 
     @property
     def wealth_index(self) -> pd.DataFrame:
@@ -839,10 +845,14 @@ class Portfolio(make_asset_list.ListMaker):
         2021-07  3.166335  16.003569
         [171 rows x 2 columns]
         """
-        df = self.weights_ts.mul(self.wealth_index.iloc[:, 0], axis=0).div(self.assets_close_monthly, axis=0)
+        return self._number_of_securities(self.assets_close_monthly)
+
+    def _number_of_securities(self, prices: pd.DataFrame) -> pd.DataFrame:
+        df = self.weights_ts.mul(self.wealth_index.iloc[:, 0], axis=0).div(prices, axis=0)
         return helpers.Frame.change_columns_order(df, self.symbols)
 
     @property
+    @data_request_scope()
     def dividends(self) -> pd.Series:
         """
         Calculate portfolio dividends monthly time series.
@@ -872,7 +882,10 @@ class Portfolio(make_asset_list.ListMaker):
         2021-07    2.114071
         Freq: M, Name: portfolio_2951.PF, Length: 171, dtype: float64
         """
-        s = (self._get_assets_dividends() * self.number_of_securities).sum(axis=1)
+        fx_rates: dict[str, pd.Series] = {}
+        dividends = self._get_assets_dividends(fx_rates=fx_rates)
+        prices = self._get_assets_close_monthly(fx_rates)
+        s = (dividends * self._number_of_securities(prices)).sum(axis=1)
         s = s.rename(self.symbol)
         return s
 

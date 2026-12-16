@@ -15,6 +15,7 @@ import okama.portfolios.cashflow_strategies as cf
 import okama.portfolios.dcf_calculations as dcf_calculations
 from okama import settings
 from okama.common import validators
+from okama.common.error import UndefinedIndexationError
 from okama.common.helpers import helpers
 from okama.common.solver import Result
 
@@ -342,8 +343,10 @@ class PortfolioDCF:
         - ``t = 0`` (one month before ``first_date``): ``-initial_investment``
         - ``t = 1 .. N``: ``-cash_flow_ts`` (withdrawals become inflows, contributions outflows)
         - ``t = N`` (``last_date``): additionally ``+`` the terminal wealth index value
-          (liquidation; floored at 0, so the terminal withdrawal happens only if there is
-          a positive balance left)
+          (liquidation of any remaining balance)
+
+        If the portfolio is depleted, only the funded part of the final withdrawal
+        is counted and subsequent cash flows are excluded.
 
         The annualized effective IRR is returned. With no intermediate cash flows the
         result equals ``Portfolio.get_cagr`` for the full period.
@@ -372,17 +375,12 @@ class PortfolioDCF:
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
 
-        cash_flow = self.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=True)
-        terminal = self.wealth_index(discounting="fv", include_negative_values=False)[self.parent.symbol].iloc[-1]
-        initial_investment = self.cashflow_parameters.initial_investment
-        n_months = self.parent.ror.shape[0]
-
-        flows = np.empty(n_months + 1, dtype=float)
-        flows[0] = -initial_investment
-        flows[1:] = -cash_flow.reindex(self.parent.ror.index).fillna(0.0).to_numpy()
-        flows[-1] += terminal
-
-        return float(dcf_calculations.irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)[0])
+        cash_flow = self.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=False)
+        cash_flow = cash_flow.reindex(self.parent.ror.index).fillna(0.0).to_frame(self.parent.symbol)
+        wealth = self.wealth_index(discounting="fv", include_negative_values=True)
+        return float(
+            dcf_calculations.irr_from_wealth(wealth, cash_flow, self.cashflow_parameters.initial_investment)[0]
+        )
 
     @property
     def wealth_index_fv_with_assets(self) -> pd.DataFrame:
@@ -503,7 +501,6 @@ class PortfolioDCF:
         Timestamp('2015-01-31 00:00:00')
         """
         ws = self.wealth_index(discounting="fv", include_negative_values=False).loc[:, self.parent.symbol]
-        # TODO: change threshold to nominal value (idea)
         return helpers.Frame.get_survival_date(ws, self.discount_rate, threshold)
 
     @property
@@ -618,10 +615,8 @@ class PortfolioDCF:
             self._mc_results_state = None
             return
         if state != self._mc_results_state or self._monte_carlo_wealth_fv.empty or self._monte_carlo_cash_flow_fv.empty:
-            self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv = (
-                dcf_calculations.get_monte_carlo_cashflow_outputs(
-                    self.mc.monte_carlo_returns_ts, parameters, self.discount_rate
-                )
+            self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv = dcf_calculations._cashflow_outputs(
+                self.mc.monte_carlo_returns_ts, parameters, self.discount_rate, compact_flows=True
             )
             self._mc_results_state = state
 
@@ -909,6 +904,7 @@ class PortfolioDCF:
         - ``t = 1 .. M``: ``-monte_carlo_cash_flow`` (withdrawals become inflows)
         - ``t = M``: additionally ``+`` the terminal wealth value (floored at 0)
 
+        Each path includes the funded part of the withdrawal that depletes it.
         With no intermediate cash flows each path's IRR equals that path's CAGR.
 
         Returns
@@ -930,18 +926,9 @@ class PortfolioDCF:
         """
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
-        cashflow_parameters = self.cashflow_parameters
-        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
+        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=True)
         cash_flow = self.monte_carlo_cash_flow(discounting="fv", remove_if_wealth_index_negative=False)
-        # Zero a path's cash flow once its (floored) wealth is depleted, consistent per path.
-        cash_flow = cash_flow.where(wealth.reindex(cash_flow.index) != 0, 0.0)
-        terminal = wealth.iloc[-1]
-        n_months, n_paths = cash_flow.shape
-        flows = np.empty((n_months + 1, n_paths), dtype=float)
-        flows[0, :] = -cashflow_parameters.initial_investment
-        flows[1:, :] = -cash_flow.to_numpy()
-        flows[-1, :] += terminal.reindex(cash_flow.columns).to_numpy()
-        irr = dcf_calculations.irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)
+        irr = dcf_calculations.irr_from_wealth(wealth, cash_flow, self.cashflow_parameters.initial_investment)
         return pd.Series(irr, index=cash_flow.columns, name="monte_carlo_irr")
 
     def find_the_largest_withdrawals_size(
@@ -1024,6 +1011,13 @@ class PortfolioDCF:
         -------
         Result
             The result of the solution search.
+
+        Raises
+        ------
+        UndefinedIndexationError
+            If the indexation rate is not finite. Historical inflation requires at least 12 monthly observations.
+        ValueError
+            If the strategy has no recurring withdrawal frequency or the search parameters are invalid.
 
         Examples
         --------
@@ -1184,6 +1178,13 @@ class PortfolioDCF:
         iter_max: int,
     ) -> None:
         """Validate input parameters."""
+        strategy = self.cashflow_parameters
+        if isinstance(strategy, (cf.IndexationStrategy, cf.PercentageStrategy)) and strategy.periods_per_year == 0:
+            raise ValueError("The solver requires a recurring withdrawal frequency, such as 'month' or 'year'.")
+        if isinstance(strategy, cf.IndexationStrategy) and not np.isfinite(strategy.indexation):
+            raise UndefinedIndexationError(
+                "The indexation rate is undefined. Set a finite rate or provide at least 12 months of inflation history."
+            )
         if withdrawals_range[0] > withdrawals_range[1]:
             raise ValueError("withdrawals_range[0] must be smaller than withdrawals_range[1]")
         if withdrawals_range[0] < 0 or withdrawals_range[1] > 1:

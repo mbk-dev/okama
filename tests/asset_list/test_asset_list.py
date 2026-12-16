@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 
 import okama as ok
 from tests.asset_list.conftest import _FakeAsset, _FakeCurrencyAsset
@@ -237,6 +238,29 @@ def test_repr_contains_fields(synthetic_env2):
     assert al.last_date.strftime("%Y-%m") in rep
 
 
+@pytest.mark.parametrize("symbols", [["IDX.US"], ["A.US", "IDX.US"], ["IDX.US", "A.US"]])
+def test_describe_identifies_unusable_returns(synthetic_env2: dict, symbols: list[str]) -> None:
+    assets = synthetic_env2["m_get_dict"].return_value
+    synthetic_env2["m_get_dict"].return_value = {symbol: assets[symbol] for symbol in symbols}
+    al = ok.AssetList(symbols, ccy="USD", inflation=False)
+    invalid = symbols[-1]
+    al.assets_ror[invalid] = np.nan
+    al.assets_ror.loc[al.assets_ror.index[:2], invalid] = [np.inf, -1.0]
+
+    with pytest.raises(ok.NonFiniteReturnError) as exc:
+        al.describe()
+    assert str(exc.value) == f"Non-finite returns for {invalid}"
+
+
+def test_describe_accepts_finite_full_loss(synthetic_env2: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US", "B.US"], ccy="USD", inflation=False)
+    al.assets_ror.loc[al.assets_ror.index[-1], "IDX.US"] = -1.0
+
+    result = al.describe()
+
+    assert result.loc[result["property"] == "Max drawdowns", "IDX.US"].item() == -1.0
+
+
 def test_describe_basic_with_zero_dividends(synthetic_env2, mocker):
     al = ok.AssetList(["IDX.US", "A.US", "B.US"], ccy="USD", inflation=False)
     zero_df = pd.DataFrame(0.0, index=al.assets_ror.index, columns=al.symbols)
@@ -420,3 +444,84 @@ def test_plot_assets_local_names_labels(synthetic_env, mocker):
     ax = al.plot_assets(tickers="local_names")
     texts = [t.get_text() for t in ax.texts]
     assert "Индекс" in texts and "Актив" in texts
+
+
+@pytest.mark.parametrize("window", [None, 12])
+def test_index_alpha_annualizes_monthly_intercept(synthetic_env: dict, window: int | None) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    al.assets_ror["A.US"] = 2 * al.assets_ror["IDX.US"] + 0.005
+    result = al.index_alpha(rolling_window=window)
+    assert result.index.equals(al.assets_ror.index[11:])
+    assert list(result) == ["A.US"]
+    np.testing.assert_allclose(result["A.US"], 0.06)
+
+
+@pytest.mark.parametrize("window", [None, 12])
+def test_information_ratio_uses_active_sample_deviation(synthetic_env: dict, window: int | None) -> None:
+    al = ok.AssetList(["IDX.US", "A.US", "B.US"], inflation=False)
+    al.assets_ror["A.US"] = al.assets_ror["IDX.US"] + [0, 0.02] * 12
+    al.assets_ror["B.US"] = al.assets_ror["IDX.US"]
+    result = al.index_information_ratio(rolling_window=window)
+    assert result["B.US"].isna().all()
+    assert result["A.US"].iloc[-1] == pytest.approx(np.sqrt(11 if window else 11.5))
+
+
+def test_asset_dates_retain_full_api_history(mocker: MockerFixture) -> None:
+    mocker.patch("okama.asset.Asset._check_namespace")
+    mocker.patch(
+        "okama.asset.data_queries.QueryData.get_symbol_info",
+        return_value={
+            "code": "USD",
+            "name": "A",
+            "country": "US",
+            "exchange": "US",
+            "currency": "USD",
+            "type": "ETF",
+            "isin": "",
+        },
+    )
+
+    def history(symbol: str, first_date: str = "1913", last_date: str = "2100", period: str = "M") -> pd.Series:
+        start = "2010-01" if symbol == "USD.FX" else "2019-01"
+        return pd.Series(0.01, index=pd.period_range(start, "2022-12", freq="M"), name=symbol)[first_date:last_date]
+
+    get = mocker.patch("okama.asset.data_queries.QueryData.get_ror", side_effect=history)
+    al = ok.AssetList(["A.US"], first_date="2020-01", last_date="2021-12", inflation=True)
+    assert all(call.kwargs.get("first_date") == "2020-01" for call in get.call_args_list)
+    assert al.newest_asset == "A.US"
+    requests_after_loading = get.call_count
+    assert al.eldest_asset == "USD"
+    assert al.assets_first_dates["A.US"] == pd.Timestamp("2019-01")
+    assert al.assets_last_dates["A.US"] == pd.Timestamp("2022-12")
+    assert len(al.assets_ror) == 24
+    assert al.assets_first_dates["USD.INFL"] == pd.Timestamp("2000-01")
+    assert get.call_count == requests_after_loading
+
+
+def test_rolling_alpha_excludes_older_returns(synthetic_env: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    al.assets_ror["A.US"] = al.assets_ror["IDX.US"] + ([0.01] * 12 + [-0.01] * 12)
+    result = al.index_alpha(rolling_window=12)
+    assert result.iloc[0, 0] == pytest.approx(0.12)
+    assert result.iloc[-1, 0] == pytest.approx(-0.12)
+
+
+def test_index_alpha_undefined_for_constant_benchmark(synthetic_env: dict) -> None:
+    al = ok.AssetList(["IDX.US", "A.US"], inflation=False)
+    al.assets_ror["IDX.US"] = 0.0
+    assert al.index_alpha()["A.US"].isna().all()
+
+
+@pytest.mark.parametrize("missing", ["IDX.US", "A.US"])
+def test_alpha_uses_paired_returns(synthetic_env: dict, missing: str) -> None:
+    al = ok.AssetList(["IDX.US", "A.US", "B.US"], inflation=False)
+    benchmark = np.arange(1, 25) / 1000
+    al.assets_ror["IDX.US"] = benchmark
+    al.assets_ror["A.US"] = 2 * benchmark + 0.005
+    al.assets_ror["B.US"] = benchmark - 0.001
+    al.assets_ror.loc[al.assets_ror.index[4], missing] = np.nan
+    result = al.index_alpha()
+    assert np.isnan(result["A.US"].iloc[0])
+    np.testing.assert_allclose(result["A.US"].iloc[1:], 0.06)
+    if missing == "A.US":
+        np.testing.assert_allclose(result["B.US"], -0.012)

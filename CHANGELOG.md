@@ -5,6 +5,85 @@ All notable changes to **okama** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [4.1.0] - 2026-12-16
+
+okama 4.1.0 adds two ways to compare assets with a benchmark and lets you
+change a portfolio's date range or base currency after construction.
+
+**Upgrading from 4.0.2.** Existing code can keep using the same Python versions
+and dependency ranges. If you store calculated results, recompute drawdowns,
+survival estimates and internal rates of return for the cases described below.
+The corrections can change the numbers even with identical input data.
+
+### Added
+
+- `AssetList.index_alpha()` estimates annualized regression alpha with a zero
+  risk-free rate. `AssetList.index_information_ratio()` measures annualized
+  excess return relative to tracking error. Both use the first asset as the
+  benchmark and support expanding or rolling windows of at least 12 months.
+  Alpha pairs observations separately for each asset when returns are missing.
+- Set `Portfolio.first_date`, `Portfolio.last_date` or `Portfolio.currency`
+  (also available as `ccy`) to reload returns and refresh forecasts while
+  keeping the portfolio settings. Invalid changes leave the portfolio intact.
+  `FinPlan.run_monte_carlo()` refreshes retained simulations after a history
+  change and rejects stages with incompatible currencies or end months.
+- `CashFlow.extra_cashflow_ts` is an alias for `CashFlow.time_series_dic`
+  for dated deposits and withdrawals.
+
+### Changed
+
+- `EfficientFrontierSingle.ef_points` and
+  `EfficientFrontierSingle.get_most_diversified_portfolio()` reuse return
+  statistics across optimization steps.
+- `AssetList` and `Portfolio` reuse exchange-rate data within a calculation.
+  Loading plain monthly CSV data takes fewer parsing steps.
+- `PortfolioDCF.monte_carlo_wealth()` reuses deterministic cash flows across
+  paths. `MonteCarlo` reduces temporary allocations when generating seeded
+  lognormal and Student's t returns.
+
+### Fixed
+
+- `AssetList.drawdowns` and `Portfolio.drawdowns` include losses in the first
+  month by comparing wealth with its starting value. The correction also
+  applies to real drawdowns and `CutWithdrawalsIfDrawdown`.
+- `PortfolioDCF.survival_date_hist()` and
+  `PortfolioDCF.monte_carlo_survival_period()` now compound the survival
+  threshold at the monthly equivalent of the effective annual discount rate.
+- `PortfolioDCF.irr()`, `PortfolioDCF.monte_carlo_irr()` and
+  `FinPlan.monte_carlo_irr()` count the funded part of the withdrawal that
+  depletes a portfolio.
+- `IndexationStrategy`, `PercentageStrategy`, `TimeSeriesStrategy`,
+  `VanguardDynamicSpending` and `CutWithdrawalsIfDrawdown` now have
+  independent default payment schedules.
+  `CutWithdrawalsIfDrawdown` instances also have independent default thresholds.
+  Resetting `IndexationStrategy.indexation` or `VanguardDynamicSpending.indexation`
+  clears cached cash flows and wealth.
+- `PortfolioDCF.find_the_largest_withdrawals_size()` rejects a missing recurring
+  payment schedule before solving. It raises `UndefinedIndexationError` when
+  the indexation rate is undefined. For inflation indexation, provide at least
+  12 monthly observations or choose an explicit finite rate.
+- `AssetList` and `Portfolio` report each asset's full history dates independently
+  of the calculation window. Reading full dates for a bounded history may
+  require an additional data request. `AssetList.describe()` raises `NonFiniteReturnError`
+  naming assets with missing or infinite returns. A finite 100% loss remains valid.
+- `EfficientFrontier.ef_points` handles fully fixed allocations, and
+  `EfficientFrontier.minimize_risk()` reports zero iterations when the optimizer
+  verifies a fixed solution without iterating.
+- `EfficientFrontier.get_most_diversified_portfolio()` returns the same global
+  result before and after evaluating `mdp_points`. The global solver also
+  handles extreme differences in asset volatility more reliably.
+
+### Docs
+
+- The [performance report](https://github.com/mbk-dev/okama/blob/v4.1.0/docs/performance/library-wave.md)
+  describes benchmark workloads, measurements and limitations.
+- The [contribution guide](https://github.com/mbk-dev/okama/blob/v4.1.0/CONTRIBUTING.md)
+  explains how to provide a reproducible bug report.
+- Class pages link to individual method and attribute pages, avoiding
+  duplicate API entries in the Sphinx index.
+
 ## [4.0.2] - 2026-12-11
 
 This patch makes Efficient Frontier failures easier to diagnose and preserves

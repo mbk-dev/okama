@@ -6,6 +6,7 @@ from unittest.mock import PropertyMock
 import numpy as np
 import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 
 import okama as ok
 from okama.common import make_asset_list
@@ -31,6 +32,15 @@ def test_ready_assets_are_validated_without_starting_a_thread_pool(mocker) -> No
 def test_ready_assets_still_reject_short_history(months: int) -> None:
     with pytest.raises(ShortPeriodLengthError):
         make_asset_list.ListMaker._get_asset_obj_dict([make_asset("A.US"), make_asset("B.US", months)])
+
+
+@pytest.mark.parametrize("with_period", [False, True])
+def test_ready_asset_accepts_exactly_three_months(with_period: bool) -> None:
+    item = make_asset("A.US", months=3)
+    if with_period:
+        item.pl = ok.settings.PeriodLength(0, 3)
+    result = make_asset_list.ListMaker._get_asset_obj_dict([item])
+    assert result["A.US"] is item
 
 
 def test_ready_assets_keep_last_duplicate_and_first_key_order() -> None:
@@ -169,12 +179,9 @@ def test_yield_forecast_dividends_remain_excluded(mocker) -> None:
 
 
 def test_yield_preserves_foreign_currency_conversion(yield_list, mocker) -> None:
-    class CurrencyWithPrices(FakeCurrencyAsset):
-        def __init__(self, symbol: str, first_date: str | None = None, last_date: str | None = None) -> None:
-            super().__init__(symbol, first_date, last_date)
-            self.close_monthly = pd.Series(np.linspace(1.5, 2.5, len(self.ror)), index=self.ror.index, name=symbol)
-
-    mocker.patch("okama.common.make_asset_list.asset.Asset", CurrencyWithPrices)
+    index = yield_list.assets_ror.index
+    rates = pd.Series(np.linspace(1.5, 2.5, len(index)), index=index, name="EURUSD.FX")
+    mocker.patch("okama.common.make_asset_list.QueryData.get_close", return_value=rates)
     yield_list.asset_obj_dict["A.US"].currency = "EUR"
     result = yield_list.dividend_yield
     pd.testing.assert_frame_equal(result, scalar_dividend_yield(yield_list), rtol=1e-12, atol=1e-12)
@@ -285,3 +292,206 @@ def test_scalar_dividend_yield_keeps_month_windows_without_nanosecond_warning():
         actual = make_asset_list.ListMaker._get_ltm_dividend_yield(dividends, prices)
     expected = pd.Series([min(i, 12) / 100.0 for i in range(1, 16)], index=index)
     pd.testing.assert_series_equal(actual, expected, rtol=1e-12, atol=1e-12)
+
+
+def test_fx_reuse_is_local_to_one_list_and_exact_window(mocker: MockerFixture) -> None:
+    assets = [make_asset(f"A{i}.US") for i in range(16)]
+    for item in assets:
+        item.currency = "EUR"
+    load = mocker.patch("okama.asset.Asset", side_effect=FakeCurrencyAsset)
+    for _ in range(2):
+        result = ok.AssetList(assets, ccy="USD", inflation=False)
+        assert list(result.assets_ror) == [a.symbol for a in assets]
+        assert (result.assets_ror == 0).all().all()
+    assert sum(c.kwargs.get("symbol") == "EURUSD.FX" for c in load.call_args_list) == 2
+
+
+def test_fx_reuse_separates_different_currencies_and_dates(mocker: MockerFixture) -> None:
+    assets = [make_asset("A.US"), make_asset("B.US", 25), make_asset("C.US")]
+    for item, currency in zip(assets, ["EUR", "EUR", "GBP"], strict=True):
+        item.currency = currency
+    load = mocker.patch("okama.asset.Asset", side_effect=FakeCurrencyAsset)
+    ok.AssetList(assets, ccy="USD", inflation=False)
+    pairs = [c.kwargs.get("symbol") for c in load.call_args_list]
+    assert (pairs.count("EURUSD.FX"), pairs.count("GBPUSD.FX")) == (2, 1)
+
+
+class UncachedList(ok.AssetList):
+    """Pre-reuse FX path from b093887, accepting the new construction argument."""
+
+    def _make_ror(self, list_asset: FakeAsset, base_currency_name: str, fx_cache: dict) -> pd.Series:
+        if list_asset.currency == base_currency_name:
+            return list_asset.ror
+        try:
+            fx = make_asset_list.asset.Asset(
+                symbol=f"{list_asset.currency}{base_currency_name}.FX",
+                first_date=list_asset.first_date,
+                last_date=list_asset.last_date,
+            )
+        except make_asset_list.SymbolNotFoundError as error:
+            error.asset_symbol = list_asset.symbol
+            error.target_currency = base_currency_name
+            raise
+        return self._adjust_ror_to_currency(list_asset.ror, fx)
+
+
+def assert_same_history(actual: ok.AssetList, expected: ok.AssetList) -> None:
+    pd.testing.assert_frame_equal(actual.assets_ror, expected.assets_ror, check_exact=True)
+    assert actual.symbols == expected.symbols
+    assert (actual.first_date, actual.last_date) == (expected.first_date, expected.last_date)
+    assert actual.assets_first_dates == expected.assets_first_dates
+    assert actual.assets_last_dates == expected.assets_last_dates
+
+
+def test_fx_transport_reuses_one_history_with_missing_quotes(mocker: MockerFixture) -> None:
+    import json
+    import requests
+
+    calls = []
+    mocker.patch("okama.api.namespaces.get_assets_namespaces", return_value=["FX"])
+
+    def get(session: requests.Session, url: str, **kwargs: object) -> requests.Response:
+        symbol = url.rsplit("/", 1)[-1]
+        if "/symbol/" in url:
+            body = json.dumps(
+                {
+                    "code": symbol.split(".")[0],
+                    "name": symbol,
+                    "currency": "USD",
+                    "exchange": "X",
+                    "type": "FX",
+                    "country": "US",
+                    "isin": "test",
+                }
+            )
+        else:
+            calls.append(symbol)
+            index = pd.date_range("2020-01", periods=24, freq="MS")
+            if symbol == "EURUSD.FX":
+                index = index.delete([0, 4, 23])
+            body = pd.Series(np.linspace(-0.01, 0.02, len(index)), index=index, name=symbol).to_csv()
+        response = requests.Response()
+        response.status_code, response.url, response._content = 200, url, body.encode()
+        return response
+
+    mocker.patch.object(requests.Session, "get", get)
+    assets = [make_asset(f"A{i}.US") for i in range(16)]
+    for i, item in enumerate(assets):
+        item.currency = "EUR"
+        item.ror += i / 1000
+    expected = UncachedList(assets, inflation=False)
+    assert calls.count("EURUSD.FX") == 16
+    calls.clear()
+    actual = ok.AssetList(assets, inflation=False)
+    assert calls.count("EURUSD.FX") == 1
+    assert len(actual.assets_ror) == 21
+    assert_same_history(actual, expected)
+
+
+def test_fx_disjoint_windows_match_uncached_history(mocker: MockerFixture) -> None:
+    mocker.patch("okama.asset.Asset", FakeCurrencyAsset)
+    first = make_asset()
+    first.currency = "EUR"
+    second = FakeAsset(
+        "B.US", pd.Series(0.03, index=pd.period_range("2023-01", periods=12, freq="M"), name="B.US"), currency="EUR"
+    )
+    assets = [first, second]
+    expected = UncachedList(assets, inflation=False)
+    actual = ok.AssetList(assets, inflation=False)
+    assert actual.assets_ror.empty
+    assert_same_history(actual, expected)
+
+
+def test_missing_fx_errors_match_uncached_path(mocker: MockerFixture) -> None:
+    def load(symbol: str, **kwargs: object) -> FakeCurrencyAsset:
+        if symbol == "GBPUSD.FX":
+            raise make_asset_list.SymbolNotFoundError(symbol, 404)
+        return FakeCurrencyAsset(symbol, **kwargs)
+
+    mocker.patch("okama.asset.Asset", side_effect=load)
+    assets = [make_asset("A.US"), make_asset("B.US"), make_asset("C.US")]
+    for obj, currency in zip(assets, ["EUR", "EUR", "GBP"], strict=True):
+        obj.currency = currency
+    for cls in (UncachedList, ok.AssetList):
+        with pytest.raises(make_asset_list.SymbolNotFoundError) as exc:
+            cls(assets, inflation=False)
+        assert exc.value.args == ("GBPUSD.FX", 404)
+        assert (exc.value.asset_symbol, exc.value.target_currency) == ("C.US", "USD")
+
+
+def test_simultaneous_lists_keep_independent_fx_sources(mocker: MockerFixture) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, local
+
+    state = local()
+    barrier = Barrier(2)
+
+    def load(symbol: str, **kwargs: object) -> FakeCurrencyAsset:
+        obj = FakeCurrencyAsset(symbol, **kwargs)
+        if symbol == "EURUSD.FX":
+            state.calls += 1
+            obj.ror += state.rate
+            if state.calls == 1:
+                barrier.wait(timeout=10)
+        return obj
+
+    mocker.patch("okama.asset.Asset", side_effect=load)
+
+    def build(rate: float) -> float:
+        state.rate, state.calls = rate, 0
+        assets = [make_asset("A.US"), make_asset("B.US")]
+        for item in assets:
+            item.currency = "EUR"
+        actual = ok.AssetList(assets, inflation=False)
+        assert state.calls == 1
+        assert_same_history(actual, UncachedList(assets, inflation=False))
+        return actual.assets_ror.iloc[0, 0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        np.testing.assert_allclose(list(pool.map(build, [0.02, -0.03])), [0.02, -0.03])
+
+
+@pytest.mark.parametrize("first_filtered", [True, False])
+def test_dividend_cache_respects_forecast_mode(mocker: MockerFixture, first_filtered: bool) -> None:
+    current = pd.Period.now("M")
+    index = pd.period_range(current - 1, current + 1, freq="M")
+    asset = FakeAsset("A.US", pd.Series(0.0, index=index, name="A.US"))
+    asset.dividends = pd.Series([1.0, 2.0, 3.0], index=index)
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    basket = ok.AssetList([asset], inflation=False)
+    for filtered in (first_filtered, not first_filtered):
+        dividends = basket._get_assets_dividends(remove_forecast=filtered)
+        assert dividends["A.US"].tolist() == [1.0, 2.0, 0.0 if filtered else 3.0]
+
+
+def test_dividend_calendar_is_built_once_per_basket(mocker: MockerFixture) -> None:
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    basket = ok.AssetList([make_asset("A.US"), make_asset("B.US")], inflation=False)
+    calendar = mocker.spy(pd, "date_range")
+    basket._get_assets_dividends()
+    assert calendar.call_count <= 1
+
+
+def test_list_dates_are_parsed_once(mocker: MockerFixture) -> None:
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    parse = mocker.spy(pd, "to_datetime")
+    basket = ok.AssetList([make_asset()], first_date="2020-03", last_date="2021-04", inflation=False)
+    assert basket.assets_ror.index.equals(pd.period_range("2020-03", "2021-04", freq="M"))
+    assert parse.call_count <= 2
+
+
+def test_ready_asset_returns_are_read_once_during_validation(mocker: MockerFixture) -> None:
+    class ReadyAsset:
+        symbol = "A.US"
+
+    returns = mocker.patch.object(ReadyAsset, "ror", create=True, new_callable=PropertyMock)
+    returns.return_value = make_asset().ror
+    make_asset_list.ListMaker._get_asset_obj_dict([ReadyAsset(), make_asset("B.US")])
+    returns.assert_called_once_with()
+
+
+def test_portfolio_dividend_calendar_follows_history_reload(synthetic_env: dict) -> None:
+    portfolio = ok.Portfolio(["A.US", "B.US"], inflation=False)
+    original = portfolio._get_assets_dividends()
+    portfolio.first_date = "2020-04"
+    pd.testing.assert_frame_equal(portfolio._get_assets_dividends(), original.loc["2020-04":])

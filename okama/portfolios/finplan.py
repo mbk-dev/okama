@@ -218,21 +218,9 @@ class FinPlan:
         for stage in stages:
             if not isinstance(stage, FinPlanStage):
                 raise TypeError("Every element of 'stages' must be a FinPlanStage instance.")
-        currencies = {stage.portfolio.currency for stage in stages}
-        if len(currencies) > 1:
-            raise ValueError(
-                f"All stage portfolios must share one currency, got {sorted(currencies)}. "
-                "Balances of different currencies cannot be chained."
-            )
         self._stages = stages
-        expected_month = self.base_portfolio.last_date.to_period("M") if t0 is None else pd.Period(t0, freq="M")
-        for number, stage in enumerate(stages, start=1):
-            actual_month = stage.portfolio.last_date.to_period("M")
-            if actual_month != expected_month:
-                raise ValueError(
-                    f"Stage '{stage.name or f'stage {number}'}' portfolio last_date {actual_month} "
-                    f"differs from plan start {expected_month}."
-                )
+        self._history_revisions: tuple[int, ...] = ()
+        self._check_portfolios(t0)
         self.name = name
         self._mc_wealth_fv: pd.DataFrame | None = None
         self._mc_cash_flow_fv: pd.DataFrame | None = None
@@ -240,6 +228,26 @@ class FinPlan:
         self.discount_rate = discount_rate
         self.mc_number = mc_number
         self.seed = seed
+
+    def _check_portfolios(self, t0: str | pd.Timestamp | None = None) -> None:
+        currencies = {stage.portfolio.currency for stage in self.stages}
+        if len(currencies) > 1:
+            raise ValueError(
+                f"All stage portfolios must share one currency, got {sorted(currencies)}. "
+                "Balances of different currencies cannot be chained."
+            )
+        expected_month = self.base_portfolio.last_date.to_period("M") if t0 is None else pd.Period(t0, freq="M")
+        for number, stage in enumerate(self.stages, start=1):
+            actual_month = stage.portfolio.last_date.to_period("M")
+            if actual_month != expected_month:
+                raise ValueError(
+                    f"Stage '{stage.name or f'stage {number}'}' portfolio last_date {actual_month} "
+                    f"differs from plan start {expected_month}."
+                )
+        revisions = tuple(stage.portfolio._history_revision for stage in self.stages)
+        if revisions != self._history_revisions:
+            self.clear_cache()
+            self._history_revisions = revisions
 
     def __repr__(self) -> str:
         stages = ", ".join(f"{s.name or s.portfolio.symbol}:{s.period}y" for s in self.stages)
@@ -284,6 +292,7 @@ class FinPlan:
 
     def _validate_stage_cashflows(self, indices: tuple[pd.PeriodIndex, ...] | None = None) -> None:
         """Reject keys that reindexing would silently discard from a calculation."""
+        self._check_portfolios()
         if indices is None:
             indices = self.stage_month_indices
         for number, (stage, index) in enumerate(zip(self.stages, indices, strict=True), start=1):
@@ -385,10 +394,12 @@ class FinPlan:
 
         Rows follow `stage_month_indices`; columns are scenario numbers from
         zero through `mc_number - 1`. Repeated calls return defensive copies
-        of the same draw. `clear_cache` and plan-level setters discard it.
+        of the same draw. `clear_cache`, plan-level setters and changes to a
+        stage portfolio’s history discard it.
         Draws use the same spawned seed streams as a full Monte Carlo run.
         Pass these paths to `run_monte_carlo` to compare cash flow variants.
         """
+        self._check_portfolios()
         if self._return_paths is None:
             seeds = np.random.SeedSequence(self.seed).spawn(len(self.stages))
             self._return_paths = tuple(
@@ -587,17 +598,9 @@ class FinPlan:
             One annualized effective IRR per scenario; NaN where the cash flow
             has no sign change.
         """
-        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
+        wealth = self.monte_carlo_wealth(discounting="fv", include_negative_values=True)
         cash_flow = self.monte_carlo_cash_flow(discounting="fv", remove_if_wealth_index_negative=False)
-        # Zero a scenario's cash flow once its (floored) wealth is depleted.
-        cash_flow = cash_flow.where(wealth.reindex(cash_flow.index) != 0, 0.0)
-        terminal = wealth.iloc[-1]
-        n_months, n_paths = cash_flow.shape
-        flows = np.empty((n_months + 1, n_paths), dtype=float)
-        flows[0, :] = -self.initial_investment
-        flows[1:, :] = -cash_flow.to_numpy()
-        flows[-1, :] += terminal.reindex(cash_flow.columns).to_numpy()
-        irr = dcf_calculations.irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)
+        irr = dcf_calculations.irr_from_wealth(wealth, cash_flow, self.initial_investment)
         return pd.Series(irr, index=cash_flow.columns, name="monte_carlo_irr")
 
     def probability_of_success(self, threshold: float = 0) -> float:

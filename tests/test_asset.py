@@ -73,11 +73,14 @@ def test_known_asset_with_no_monthly_returns_reports_short_history(
 
 
 @pytest.mark.parametrize("symbol", ["TPAY.MOEX", "FLOW.MOEX", "AKIE.MOEX"])
+@pytest.mark.parametrize("coverage", [None, {"payment_coverage": "unknown"}])
 def test_distributing_moex_fund_warns_when_payment_history_is_missing(
-    basic_patches: dict, mocker: MockerFixture, symbol: str
+    basic_patches: dict, mocker: MockerFixture, symbol: str, coverage: dict | None
 ) -> None:
     """Known distributing funds must not silently look like zero-income investments."""
     basic_patches["m_namespaces"].return_value = {"MOEX"}
+    if coverage is not None:
+        basic_patches["m_get_symbol_info"].return_value["distributions"] = coverage
     mocker.patch("okama.asset.data_queries.QueryData.get_dividends", return_value=pd.Series(dtype=float))
     with pytest.warns(UserWarning, match=rf"{symbol}.*distribution history is missing"):
         asset = ok.Asset(symbol)
@@ -268,3 +271,15 @@ def test_monthly_close_accessor_returns_scalar_and_preserves_series(basic_patche
     a = ok.Asset("SPY.US")
     assert a.get_close_monthly(month) == 20.0
     pd.testing.assert_series_equal(a.close_monthly, close)
+
+
+@pytest.mark.parametrize("symbol", ["TPAY.MOEX", "FLOW.MOEX", "AKIE.MOEX"])
+def test_verified_payment_coverage_skips_history_probe(basic_patches: dict, mocker: MockerFixture, symbol: str) -> None:
+    basic_patches["m_namespaces"].return_value = {"MOEX"}
+    basic_patches["m_get_symbol_info"].return_value["distributions"] = {"payment_coverage": "verified"}
+    daily = pd.Series([1.0], index=pd.period_range("2020-02-01", periods=1, freq="D"))
+    payments = mocker.patch("okama.asset.data_queries.QueryData.get_dividends", return_value=daily)
+    item = ok.Asset(symbol)
+    payments.assert_not_called()
+    assert item.dividends.iloc[0] == 1.0
+    payments.assert_called_once_with(symbol)

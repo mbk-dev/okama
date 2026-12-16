@@ -102,3 +102,31 @@ def test_balance_percentiles_reports_one_row_per_stage_boundary(equity_portfolio
     assert list(table.columns) == ["date", "10%", "50%", "90%"]
     assert table.loc["accumulation", "50%"] == pytest.approx(100_000 * 1.005**60, rel=1e-9)
     assert table.loc["retirement", "50%"] == pytest.approx(100_000 * 1.005**60 * 1.002**60, rel=1e-9)
+
+
+@pytest.mark.parametrize(("initial", "rate"), [(1200, 0.0), (1100, 0.01), (350, 0.01)])
+def test_irr_keeps_funded_part_of_final_withdrawal(equity_portfolio: ok.Portfolio, initial: int, rate: float) -> None:
+    pf = equity_portfolio
+    strategy = ok.IndexationStrategy(pf, initial_investment=initial, frequency="month", amount=-100, indexation=0.0)
+    pf.dcf.cashflow_parameters = strategy
+    pf.dcf.set_mc_parameters(distribution_parameters=(rate, 0.0), period=1, mc_number=5)
+    plan = ok.FinPlan(stages=[_steady_stage(pf, 1, rate, strategy=strategy)], initial_investment=initial, mc_number=5)
+    expected = (1 + rate) ** 12 - 1
+    np.testing.assert_allclose(plan.monte_carlo_irr(), expected, atol=1e-9)
+    np.testing.assert_allclose(pf.dcf.monte_carlo_irr(), expected, atol=1e-9)
+    pf._ror = pf.ror * 0 + rate
+    assert pf.dcf.irr() == pytest.approx(expected, abs=1e-9)
+
+
+def test_opening_loss_cuts_first_monte_carlo_withdrawal(equity_portfolio: ok.Portfolio) -> None:
+    pf = equity_portfolio
+    pf.dcf.cashflow_parameters = ok.CutWithdrawalsIfDrawdown(
+        pf,
+        initial_investment=10000,
+        frequency="month",
+        amount=-100,
+        indexation=0.0,
+        crash_threshold_reduction=[(0.2, 0.4)],
+    )
+    pf.dcf.set_mc_parameters(distribution_parameters=(-0.25, 0.0), period=1, mc_number=5)
+    np.testing.assert_allclose(pf.dcf.monte_carlo_cash_flow("fv").iloc[0], -60)
