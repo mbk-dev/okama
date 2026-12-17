@@ -118,8 +118,8 @@ jobs:
           entry = Path(".claude/skills/make-release/SKILL.md")
           assert skill.is_file() and not skill.is_symlink()
           assert skill.read_text().startswith("---\nname: make-release\ndescription: ")
-          target = "../../../.agents/skills/make-release/SKILL.md"
-          assert f"]({target})" in entry.read_text() and (entry.parent / target).samefile(skill)
+          assert not skill.parent.is_symlink()
+          assert entry.parent.is_symlink() and entry.samefile(skill)
           PY
           uv run --no-sync pre-commit run --all-files
       - name: Execute the examples against the release checkout
