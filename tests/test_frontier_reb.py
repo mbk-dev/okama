@@ -1233,3 +1233,74 @@ def test_global_mdp_scales_both_starts_for_extreme_volatility(
     for call in solves:
         assert -call.args[0](weights) * risks.max() == pytest.approx(point["Diversification ratio"])
         assert call.kwargs["options"]["ftol"] * risks.max() == pytest.approx(1e-6)
+
+
+@pytest.mark.parametrize("count", [2, 3, 4])
+def test_global_max_builds_attainable_rub_grid(count: int, mocker: MockerFixture) -> None:
+    # Monthly RUB returns from 2013-01 through 2026-12, retrieved 2026-12-17 (issue #229).
+    path = Path(__file__).with_name("fixtures") / "frontier_rub_december_2026.csv"
+    returns = pd.read_csv(path, index_col="date", dtype=str).astype(float)
+    returns.index = pd.PeriodIndex(returns.index, freq="M")
+    symbols = ["IMOEX.INDX", "RGBITR.INDX"][: count - 2] + ["GC.COMM", "BTC-USD.CC"]
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    mocker.patch("okama.settings.resolve_n_jobs", return_value=1)
+    ef = ok.EfficientFrontier(
+        [FakeAsset(s, returns[s], currency="RUB") for s in symbols],
+        ccy="RUB",
+        inflation=False,
+        n_points=12,
+        rebalancing_strategy=ok.Rebalance(period="year"),
+    )
+    maximum = ef.global_max_return_portfolio
+    assert maximum["CAGR"] == pytest.approx(0.93688404, abs=1e-6)
+    assert maximum["CAGR"] > ((1 + returns[symbols]).prod() ** (1 / 14) - 1).max()
+    points = ef.ef_points
+    assert len(points) >= 12
+    assert points["CAGR"].max() == pytest.approx(maximum["CAGR"], abs=1e-6)
+    for _, point in points.iterrows():
+        weights = point["Weights"]
+        assert np.all((0 <= weights) & (weights <= 1))
+        assert weights.sum() == pytest.approx(1.0, abs=1e-6)
+        assert ef._get_cagr(weights) == pytest.approx(point["CAGR"], abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("success", "weights", "value"),
+    [
+        (False, [0.5, 0.5], -1.0),
+        (True, [0.5, 0.50026], -1.0),
+        (True, [-0.1, 1.1], -1.0),
+        (True, [np.nan, 0.5], -1.0),
+        (True, [0.5, 0.5], np.inf),
+    ],
+)
+def test_global_max_rejects_unverified_solves(
+    ef_reb_ab: ok.EfficientFrontier, mocker: MockerFixture, success: bool, weights: list[float], value: float
+) -> None:
+    def solve(objective: Callable, start: np.ndarray, **kwargs: object) -> OptimizeResult:
+        objective(start)
+        return OptimizeResult(success=success, x=np.array(weights), fun=value)
+
+    mocker.patch("okama.frontier.multi_period.minimize", side_effect=solve)
+    with pytest.raises(FrontierSolverError):
+        _ = ef_reb_ab.global_max_return_portfolio
+
+
+def test_global_max_checks_corners_and_recomputes_metrics(
+    ef_reb_ab: ok.EfficientFrontier, mocker: MockerFixture
+) -> None:
+    ef = ef_reb_ab
+    ef.assets_ror.iloc[:, 0] = np.tile([0.01, 0.03], 12)
+    ef.assets_ror.iloc[:, 1] = 0.0
+
+    def unchanged(objective: Callable, start: np.ndarray, **kwargs: object) -> OptimizeResult:
+        objective(np.array([0.0, 1.0]))
+        return OptimizeResult(success=True, x=np.array([0.5, 0.5]), fun=-123.0)
+
+    mocker.patch("okama.frontier.multi_period.minimize", side_effect=unchanged)
+    point = ef.global_max_return_portfolio
+    assert_allclose(point["Weights"], [1.0, 0.0])
+    assert point["CAGR"] == pytest.approx((1.01 * 1.03) ** 6 - 1)
+    monthly_risk = 0.01 * np.sqrt(24 / 23)
+    assert point["Risk_monthly"] == pytest.approx(monthly_risk)
+    assert point["Risk"] == pytest.approx(np.sqrt((monthly_risk**2 + 1.02**2) ** 12 - 1.02**24))
