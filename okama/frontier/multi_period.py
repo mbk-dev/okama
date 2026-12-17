@@ -2,7 +2,7 @@ import time  # noqa: I001
 import itertools
 from functools import wraps
 from typing import Any
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 
 import numpy as np
 import pandas as pd
@@ -751,8 +751,14 @@ class EfficientFrontier(asset_list.AssetList):
         Compound annual growth rate (CAGR) is the rate of return that would be required for an investment to grow from
         its initial to its final value, assuming all incomes were reinvested.
 
-        The objective function is Accumulated return for rebalanced portfolio time series for the period
-        from 'first_date' to 'last_date'.
+        Optimize CAGR directly to avoid large accumulated returns on long histories.
+        Compare verified solutions with feasible starts, including single-asset
+        portfolios when allowed by the bounds.
+
+        Raises
+        ------
+        FrontierSolverError
+            If no optimization succeeds with feasible weights and finite metrics.
 
         Returns
         -------
@@ -765,40 +771,36 @@ class EfficientFrontier(asset_list.AssetList):
         >>> frontier.global_max_return_portfolio
         {'Weights': array([1., 0.]), 'CAGR': 0.10797159166196812, 'Risk': 0.1583011735798155, 'Risk_monthly': 0.0410282468594492}
         """
-        n = self.assets_ror.shape[1]  # Number of assets
-        init_guess = np.repeat(1 / n, n)
 
-        # Set the objective function
-        def objective_function(w):
-            # Accumulated return for rebalanced portfolio time series
-            objective_function.returns = self._get_portfolio_ror_ts(w)
-            accumulated_return = (objective_function.returns + 1.0).prod() - 1.0
-            return -accumulated_return
+        def objective(weights: np.ndarray) -> float:
+            return -self._get_cagr(weights)
 
-        # construct the constraints
-        weights_sum_to_1 = {"type": "eq", "fun": lambda weights: np.sum(weights) - 1}
-        weights = minimize(
-            objective_function,
-            init_guess,
-            method="SLSQP",
-            options={
-                "disp": False,
-                "maxiter": 100,
-                "ftol": self._FTOL[0],
-            },
-            constraints=(weights_sum_to_1,),
-            bounds=self.bounds,
-        )
-        portfolio_ts = objective_function.returns
-        mean_return = portfolio_ts.mean()
-        portfolio_risk = portfolio_ts.std()
-        point = {
-            "Weights": weights.x,
-            "CAGR": (1 - weights.fun) ** (settings._MONTHS_PER_YEAR / self.assets_ror.shape[0]) - 1,
-            "Risk": helpers.Float.annualize_risk(portfolio_risk, mean_return),
-            "Risk_monthly": portfolio_risk,
-        }
-        return point
+        corners = list(self._bounded_starts())
+        # The centroid is feasible even when the bounds rule out equal weights.
+        starts = (np.mean(corners, axis=0), max(corners, key=self._get_cagr))
+        solutions = []
+        for start in starts:
+            result = minimize(
+                objective,
+                start,
+                method="SLSQP",
+                options={"maxiter": 100, "ftol": 1e-10},
+                constraints=({"type": "eq", "fun": lambda weights: weights.sum() - 1},),
+                bounds=self.bounds,
+            )
+            if self._is_target_solution(result, None):
+                solutions.append(result.x)
+        if not solutions:
+            raise FrontierSolverError("No verified maximum-return portfolio.")
+
+        weights = max((*starts, *solutions), key=self._get_cagr)
+        returns = self._get_portfolio_ror_ts(weights)
+        cagr = self._get_cagr(weights)
+        monthly_risk = returns.std()
+        risk = helpers.Float.annualize_risk(monthly_risk, returns.mean())
+        if not np.isfinite([cagr, monthly_risk, risk]).all():
+            raise FrontierSolverError("Non-finite maximum-return portfolio metrics.")
+        return {"Weights": weights, "CAGR": cagr, "Risk": risk, "Risk_monthly": monthly_risk}
 
     @_optimizer_scope
     def _get_cagr(self, weights: np.ndarray) -> float:
@@ -855,6 +857,8 @@ class EfficientFrontier(asset_list.AssetList):
         # minimum-variance asset vertex as a start lets the optimizer reach that corner.
         lows = np.array([lo for lo, _ in self.bounds])
         highs = np.array([hi for _, hi in self.bounds])
+        if lows.sum() > 1 + 1e-12 or highs.sum() < 1 - 1e-12:
+            raise FrontierSolverError(f"No solution found for target CAGR value: {target_value}.")
         asset_risk = helpers.Float.annualize_risk(self.assets_ror.std(), self.assets_ror.mean())
         min_variance_vertex = np.zeros(n)
         min_variance_vertex[self.assets_ror.columns.get_loc(asset_risk.idxmin())] = 1.0
@@ -1230,6 +1234,22 @@ class EfficientFrontier(asset_list.AssetList):
         """Whether the supplied box excludes any long-only asset corner."""
         return any(low > 0 or high < 1 for low, high in self.bounds)
 
+    def _bounded_starts(self) -> Iterator[np.ndarray]:
+        """Fill each asset first in turn, giving all single-asset corners under default bounds."""
+        lows, highs = np.asarray(self.bounds, dtype=float).T
+        if lows.sum() > 1 + 1e-12 or highs.sum() < 1 - 1e-12:
+            raise ValueError("Weight bounds must allow weights that sum to one.")
+        n = len(lows)
+
+        for first in range(n):
+            initial = lows.copy()
+            remaining = 1 - initial.sum()
+            for position in np.roll(np.arange(n), -first):
+                addition = min(remaining, highs[position] - initial[position])
+                initial[position] += addition
+                remaining -= addition
+            yield initial
+
     def _bounded_extreme_portfolio(self, *, maximize_risk: bool) -> dict:
         """Find a feasible endpoint using multiple starts within the weight bounds.
 
@@ -1237,10 +1257,6 @@ class EfficientFrontier(asset_list.AssetList):
         Minimize CAGR for the full left branch, or maximize annualized risk for
         the right branch, using the same return calculation as the frontier.
         """
-        lows, highs = np.asarray(self.bounds, dtype=float).T
-        if lows.sum() > 1 + 1e-12 or highs.sum() < 1 - 1e-12:
-            raise ValueError("Weight bounds must allow weights that sum to one.")
-        n = len(lows)
 
         def objective(weights: np.ndarray) -> float:
             if maximize_risk:
@@ -1249,13 +1265,7 @@ class EfficientFrontier(asset_list.AssetList):
             return self._get_cagr(weights)
 
         best = None
-        for first in range(n):
-            initial = lows.copy()
-            remaining = 1 - initial.sum()
-            for position in np.roll(np.arange(n), -first):
-                addition = min(remaining, highs[position] - initial[position])
-                initial[position] += addition
-                remaining -= addition
+        for initial in self._bounded_starts():
             candidate = minimize(
                 objective,
                 initial,
