@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.2] - 2026-12-17
+
+okama 4.1.2 fixes a failure when building the efficient frontier for
+portfolios with large cumulative gains.
+
+### Fixed
+
+- `EfficientFrontier.global_max_return_portfolio` now optimizes CAGR directly,
+  checks solver results and compares feasible portfolios, including single
+  assets when the weight bounds allow them. It computes CAGR and risk from
+  the selected weights. Previously, a failed optimization could produce
+  weights that did not sum to one and an unattainable target for
+  `EfficientFrontier.minimize_risk()`. If neither optimization yields a
+  verified solution, the method raises `FrontierSolverError` before
+  generating targets. [Issue #229](https://github.com/mbk-dev/okama/issues/229)
+
+**Upgrading from 4.1.1.** No code changes are required. Recompute saved
+frontiers for affected portfolios. The maximum CAGR, selected weights and
+risk estimates can change even with the same return history.
+
 ## [4.1.1] - 2026-12-16
 
 okama 4.1.1 lets you estimate Jensen’s alpha using the return on cash
