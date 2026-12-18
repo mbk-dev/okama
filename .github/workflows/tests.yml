@@ -74,6 +74,7 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          uv run --no-project --python 3.11 python scripts/check_release_skill.py
           package_dir="$RUNNER_TEMP/okama-package"
           uv build --no-sources --python 3.11 --out-dir "$package_dir"
           cd "$package_dir"

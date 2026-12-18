@@ -114,13 +114,8 @@ jobs:
           version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
           assert okama.__version__ == version
           assert f"## [{version}] - " in Path("CHANGELOG.md").read_text()
-          skill = Path(".agents/skills/make-release/SKILL.md")
-          entry = Path(".claude/skills/make-release/SKILL.md")
-          assert skill.is_file() and not skill.is_symlink()
-          assert skill.read_text().startswith("---\nname: make-release\ndescription: ")
-          target = "../../../.agents/skills/make-release/SKILL.md"
-          assert f"]({target})" in entry.read_text() and (entry.parent / target).samefile(skill)
           PY
+          uv run --no-sync python scripts/check_release_skill.py
           uv run --no-sync pre-commit run --all-files
       - name: Execute the examples against the release checkout
         run: |
