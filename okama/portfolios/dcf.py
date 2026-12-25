@@ -104,6 +104,10 @@ class PortfolioDCF:
             Cash flow discount rate.
         """
         self.parent._sync_member_history()
+        if getattr(self, "_discount_rate_inferred", False) and getattr(
+            self.parent, "_history_revision", None
+        ) != getattr(self, "_discount_rate_revision", None):
+            self.discount_rate = None
         return self._discount_rate
 
     @discount_rate.setter
@@ -125,6 +129,7 @@ class PortfolioDCF:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
             self._discount_rate_inferred = False
+        self._discount_rate_revision = getattr(self.parent, "_history_revision", None)
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:

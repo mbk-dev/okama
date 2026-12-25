@@ -136,12 +136,6 @@ class Portfolio(make_asset_list.ListMaker):
         self._ror = returns
         self.dcf.mc.ror = returns
         self._history_revision += 1
-        if getattr(self.dcf, "_discount_rate_inferred", False):
-            self.dcf.discount_rate = None
-        strategy = self.dcf.cashflow_parameters
-        inferred_indexation = getattr(strategy, "_inferred_indexation", None)
-        if strategy is not None and inferred_indexation is not None and getattr(strategy, "portfolio", None) is self:
-            strategy._set_indexation("inflation" if inferred_indexation == "inflation" else None)
 
     @make_asset_list.ListMaker.first_date.setter
     def first_date(self, value: str | None) -> None:

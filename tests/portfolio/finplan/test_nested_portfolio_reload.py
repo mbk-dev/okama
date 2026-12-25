@@ -438,3 +438,81 @@ def test_shared_diamond_nested_graph_uses_flat_distinct_member_signature(equity_
     equity_portfolio.first_date = "2010-01"
     assert top._current_member_revisions() != top._member_history_revisions
     assert len(top.ror) == 192
+
+
+def test_independent_stage_strategies_and_finplan_inferred_rates_refresh_after_member_reload(
+    equity_portfolio: ok.Portfolio,
+    _finplan_offline_assets: dict[str, pd.PeriodIndex],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_offline_inflation(monkeypatch, _finplan_offline_assets["index"])
+    member = equity_portfolio
+    outer = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+
+    stage_ind = ok.IndexationStrategy(outer, frequency="month", amount=-100.0, indexation="inflation")
+    vds_strategy = ok.VanguardDynamicSpending(outer, percentage=-0.04, indexation="inflation")
+    explicit_ind = ok.IndexationStrategy(outer, frequency="month", amount=-100.0, indexation=0.04)
+
+    plan = ok.FinPlan(
+        [ok.FinPlanStage(outer, 1, cashflow_parameters=stage_ind)],
+        initial_investment=10_000.0,
+        mc_number=3,
+        seed=7,
+    )
+    plan_explicit = ok.FinPlan(
+        [ok.FinPlanStage(outer, 1, cashflow_parameters=explicit_ind)],
+        initial_investment=10_000.0,
+        discount_rate=0.06,
+        mc_number=3,
+        seed=7,
+    )
+    original_ind = stage_ind.indexation
+    original_vds = vds_strategy.indexation
+    original_plan_discount = plan.discount_rate
+
+    member.first_date = "2010-01"
+    fresh_outer = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+    fresh_ind = ok.IndexationStrategy(fresh_outer, frequency="month", amount=-100.0, indexation="inflation")
+    fresh_vds = ok.VanguardDynamicSpending(fresh_outer, percentage=-0.04, indexation="inflation")
+    fresh_plan = ok.FinPlan(
+        [ok.FinPlanStage(fresh_outer, 1, cashflow_parameters=fresh_ind)],
+        initial_investment=10_000.0,
+        mc_number=3,
+        seed=7,
+    )
+
+    assert stage_ind.indexation != pytest.approx(original_ind)
+    assert stage_ind.indexation == pytest.approx(fresh_ind.indexation)
+    assert vds_strategy.indexation != pytest.approx(original_vds)
+    assert vds_strategy.indexation == pytest.approx(fresh_vds.indexation)
+    assert plan.discount_rate != pytest.approx(original_plan_discount)
+    assert plan.discount_rate == pytest.approx(fresh_plan.discount_rate)
+    pd.testing.assert_frame_equal(
+        plan.monte_carlo_wealth(discounting="pv"),
+        fresh_plan.monte_carlo_wealth(discounting="pv"),
+    )
+    pd.testing.assert_frame_equal(
+        plan.wealth_index(discounting="pv"),
+        fresh_plan.wealth_index(discounting="pv"),
+    )
+    assert explicit_ind.indexation == pytest.approx(0.04)
+    assert plan_explicit.discount_rate == pytest.approx(0.06)
+
+
+def test_inferred_rates_match_fresh_portfolio_when_reload_shortens_window_below_12_months(
+    equity_portfolio: ok.Portfolio,
+    _finplan_offline_assets: dict[str, pd.PeriodIndex],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_offline_inflation(monkeypatch, _finplan_offline_assets["index"])
+    member = equity_portfolio
+    outer = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+
+    member.first_date = "2025-07"
+    fresh = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+
+    assert len(outer.ror) == 6
+    assert outer.dcf.discount_rate == pytest.approx(fresh.dcf.discount_rate)
+    assert outer.dcf.discount_rate == pytest.approx(ok.settings.DEFAULT_DISCOUNT_RATE)
+    assert pd.isna(outer.dcf.cashflow_parameters.indexation)
+    assert pd.isna(fresh.dcf.cashflow_parameters.indexation)

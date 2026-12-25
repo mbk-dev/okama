@@ -333,6 +333,11 @@ class FinPlan:
     @property
     def discount_rate(self) -> float:
         """Annual effective discount rate used for the whole horizon."""
+        self.base_portfolio._sync_member_history()
+        if getattr(self, "_discount_rate_inferred", False) and self.base_portfolio._history_revision != getattr(
+            self, "_discount_rate_revision", None
+        ):
+            self.discount_rate = None
         return self._discount_rate
 
     @discount_rate.setter
@@ -341,11 +346,15 @@ class FinPlan:
         if discount_rate is None and hasattr(self.base_portfolio, "inflation"):
             rate = helpers.Frame.get_cagr(self.base_portfolio.inflation_ts)
             self._discount_rate = settings.DEFAULT_DISCOUNT_RATE if rate is None else rate
+            self._discount_rate_inferred = True
         elif discount_rate is None:
             self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
+            self._discount_rate_inferred = True
         else:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
+            self._discount_rate_inferred = False
+        self._discount_rate_revision = self.base_portfolio._history_revision
         if discount_rate is None:
             source = (
                 "first stage inflation CAGR"
