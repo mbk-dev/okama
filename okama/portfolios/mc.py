@@ -218,7 +218,17 @@ class MonteCarlo:
         self._returns_revision = 0
         self._cagr_cache: pd.Series | None = None
         self._cagr_revision: int | None = None
-        self.ror = self.parent.parent.ror
+        self._ror = self.parent.parent.ror
+
+    @property
+    def ror(self) -> pd.Series:
+        """Historical monthly return series used by Monte Carlo parameter estimation."""
+        self.parent.parent._sync_member_history()
+        return self._ror
+
+    @ror.setter
+    def ror(self, value: pd.Series) -> None:
+        self._ror = value
 
     def __repr__(self):
         """
@@ -555,6 +565,7 @@ class MonteCarlo:
         2029-06 -0.016740 -0.007955  0.002862  ... -0.027956 -0.012339  0.048974
         [96 rows x 5000 columns]
         """
+        self.parent.parent._sync_member_history()
         if self._returns_ts_cache is None:
             self._returns_ts_cache = self._generate_returns_ts()
         return self._returns_ts_cache

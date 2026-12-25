@@ -230,6 +230,8 @@ class FinPlan:
         self.seed = seed
 
     def _check_portfolios(self, t0: str | pd.Timestamp | None = None) -> None:
+        for stage in self.stages:
+            stage.portfolio._sync_member_history()
         currencies = {stage.portfolio.currency for stage in self.stages}
         if len(currencies) > 1:
             raise ValueError(

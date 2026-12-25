@@ -253,6 +253,7 @@ class PortfolioDCF:
         """
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
+        self.parent._sync_member_history()
         if self._wealth_index_fv.empty:
             df = self.parent._add_inflation()
             infl_symbol = self.parent.inflation if hasattr(self.parent, "inflation") else None
@@ -312,6 +313,7 @@ class PortfolioDCF:
         """
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
+        self.parent._sync_member_history()
         if self._cash_flow_fv.empty:
             df = self.parent.ror
             self._cash_flow_fv = dcf_calculations.get_cash_flow_fv(
