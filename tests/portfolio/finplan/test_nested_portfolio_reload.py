@@ -1,3 +1,4 @@
+import pickle
 import re
 from typing import Any
 
@@ -37,8 +38,9 @@ def _install_offline_fx(monkeypatch: pytest.MonkeyPatch, index: pd.PeriodIndex) 
 
 
 def _install_offline_inflation(monkeypatch: pytest.MonkeyPatch, index: pd.PeriodIndex) -> None:
-    """Stub macro.Inflation offline so inflation=True nested reloads run deterministically."""
-    full_infl = pd.Series(0.002, index=index, name="USD.INFL")
+    """Stub macro.Inflation offline with regime-changing rates so reloads alter inflation CAGR."""
+    rates = np.where(index >= pd.Period("2010-01", freq="M"), 0.005, 0.002)
+    full_infl = pd.Series(rates, index=index, name="USD.INFL")
 
     class FakeInflation:
         def __init__(self, symbol: str, first_date: str | None = None, last_date: str | None = None) -> None:
@@ -144,6 +146,11 @@ def test_nested_portfolio_with_inflation_realigns_after_member_reload(
     _install_offline_inflation(monkeypatch, _finplan_offline_assets["index"])
     member = equity_portfolio
     outer = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+    outer_explicit = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="explicit.PF")
+    outer_explicit.dcf.discount_rate = 0.07
+    outer_explicit.dcf.cashflow_parameters.indexation = 0.04
+    original_discount = outer.dcf.discount_rate
+    original_indexation = outer.dcf.cashflow_parameters.indexation
     assert len(outer.inflation_ts) == 432
 
     member.first_date = "2010-01"
@@ -153,6 +160,13 @@ def test_nested_portfolio_with_inflation_realigns_after_member_reload(
     pd.testing.assert_series_equal(outer.inflation_ts, fresh.inflation_ts)
     pd.testing.assert_series_equal(outer.ror, fresh.ror)
     assert outer.real_mean_return == pytest.approx(fresh.real_mean_return)
+    assert outer.dcf.discount_rate != pytest.approx(original_discount)
+    assert outer.dcf.discount_rate == pytest.approx(fresh.dcf.discount_rate)
+    assert outer.dcf.cashflow_parameters.indexation != pytest.approx(original_indexation)
+    assert outer.dcf.cashflow_parameters.indexation == pytest.approx(fresh.dcf.cashflow_parameters.indexation)
+    pd.testing.assert_frame_equal(outer.dcf.wealth_index(discounting="pv"), fresh.dcf.wealth_index(discounting="pv"))
+    assert outer_explicit.dcf.discount_rate == pytest.approx(0.07)
+    assert outer_explicit.dcf.cashflow_parameters.indexation == pytest.approx(0.04)
 
 
 def test_deeply_nested_portfolio_propagates_inner_member_reload(equity_portfolio: ok.Portfolio) -> None:
@@ -390,3 +404,37 @@ def test_efficient_frontiers_reject_stale_cached_points_after_nested_portfolio_r
         match=rf"Nested portfolio history changed for {re.escape(member.symbol)}; rebuild EfficientFrontier",
     ):
         _ = ef.ef_points
+
+
+def test_pickled_nested_frontier_and_portfolio_preserve_revision_snapshot(equity_portfolio: ok.Portfolio) -> None:
+    member = equity_portfolio
+    outer = ok.Portfolio([member, "EQ3.US"], inflation=False, symbol="outer.PF")
+    ef = ok.EfficientFrontier([member, "EQ3.US"], inflation=False, n_points=3)
+
+    restored_outer = pickle.loads(pickle.dumps(outer))
+    restored_ef = pickle.loads(pickle.dumps(ef))
+
+    pd.testing.assert_series_equal(restored_outer.ror, outer.ror)
+    assert restored_outer._history_revision == 0
+    assert not restored_ef.ef_points.empty
+    pd.testing.assert_frame_equal(restored_ef.assets_ror, ef.assets_ror)
+
+
+def test_shared_diamond_nested_graph_uses_flat_distinct_member_signature(equity_portfolio: ok.Portfolio) -> None:
+    pair = (
+        ok.Portfolio([equity_portfolio, "EQ3.US"], inflation=False, symbol="l0a.PF"),
+        ok.Portfolio([equity_portfolio, "EQ4.US"], inflation=False, symbol="l0b.PF"),
+    )
+    for level in range(1, 20):
+        pair = (
+            ok.Portfolio([pair[0], pair[1]], inflation=False, symbol=f"l{level}a.PF"),
+            ok.Portfolio([pair[0], pair[1]], inflation=False, symbol=f"l{level}b.PF"),
+        )
+    top = ok.Portfolio([pair[0], pair[1]], inflation=False, symbol="top.PF")
+    # 20 levels x 2 + 1 inner leaf = 41 distinct nested portfolios (2^20 paths, flat signature).
+    assert len(top._member_history_revisions) == 41
+    assert top._current_member_revisions() == top._member_history_revisions
+
+    equity_portfolio.first_date = "2010-01"
+    assert top._current_member_revisions() != top._member_history_revisions
+    assert len(top.ror) == 192

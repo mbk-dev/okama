@@ -168,6 +168,7 @@ class CashFlow:
 
     def _set_indexation(self, indexation: str | float | None) -> None:
         if indexation is None or indexation == "inflation":
+            inferred = "inflation" if indexation == "inflation" else "default"
             if hasattr(self.portfolio, "inflation"):
                 indexation = self.portfolio.get_cagr().iloc[-1].loc[self.portfolio.inflation]
             elif indexation == "inflation":
@@ -176,6 +177,8 @@ class CashFlow:
                 indexation = settings.DEFAULT_DISCOUNT_RATE
         else:
             validators.validate_real("indexation", indexation)
+            inferred = None
+        self._inferred_indexation = inferred
         self._indexation = indexation
         self._clear_cf_cache()
 
@@ -304,6 +307,8 @@ class IndexationStrategy(CashFlow):
         float
             Cash flow indexation rate.
         """
+        if hasattr(self.portfolio, "_sync_member_history"):
+            self.portfolio._sync_member_history()
         return self._indexation
 
     @indexation.setter
@@ -723,6 +728,8 @@ class VanguardDynamicSpending(PercentageStrategy):
         float
             Indexation rate.
         """
+        if hasattr(self.portfolio, "_sync_member_history"):
+            self.portfolio._sync_member_history()
         return self._indexation
 
     @indexation.setter

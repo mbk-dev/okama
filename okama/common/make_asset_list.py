@@ -106,42 +106,41 @@ class ListMaker(ABC):
         self._pl_txt = f"{self._pl.years} years, {self._pl.months} months"
         self._dividend_yield: pd.DataFrame = pd.DataFrame(dtype=float)
         self._assets_dividends_ts: pd.DataFrame = pd.DataFrame(dtype=float)
-        self._member_history_revisions: tuple[tuple[int, Any], ...] = self._current_member_revisions()
+        self._member_history_revisions: tuple[tuple[str, int], ...] = self._current_member_revisions()
 
     def _current_member_revisions(
         self,
-        _seen: set[int] | None = None,
-        _memo: dict[int, Any] | None = None,
-    ) -> tuple[tuple[int, Any], ...]:
-        """Snapshot current history revisions of any nested reloadable members."""
-        seen = set() if _seen is None else _seen
-        memo = {} if _memo is None else _memo
+        _visited: set[int] | None = None,
+    ) -> tuple[tuple[str, int], ...]:
+        """Collect a flat, pickle-stable (symbol, revision) signature of nested reloadable members."""
+        visited = set() if _visited is None else _visited
         obj_id = id(self)
-        if obj_id in seen:
+        if obj_id in visited:
             return ()
-        seen.add(obj_id)
-        try:
-            revisions: list[tuple[int, Any]] = []
-            for item in self.asset_obj_dict.values():
-                if hasattr(item, "_history_state_token"):
-                    item_id = id(item)
-                    if item_id not in memo:
-                        memo[item_id] = item._history_state_token(seen, memo)
-                    revisions.append((item_id, memo[item_id]))
-            return tuple(revisions)
-        finally:
-            seen.remove(obj_id)
+        visited.add(obj_id)
+        revisions: list[tuple[str, int]] = []
+        for item in self.asset_obj_dict.values():
+            if hasattr(item, "_history_revision"):
+                item_id = id(item)
+                if item_id in visited:
+                    continue
+                revisions.append((item.symbol, item._history_revision))
+                revisions.extend(item._current_member_revisions(visited))
+        return tuple(revisions)
 
     def _sync_member_history(self) -> None:
         """Reject calculations when a nested reloadable member changed after construction."""
         revisions = getattr(self, "_member_history_revisions", ())
         if not revisions or self._current_member_revisions() == revisions:
             return
-        expected = dict(revisions)
         changed = [
             item.symbol
             for item in self.asset_obj_dict.values()
-            if hasattr(item, "_history_state_token") and expected.get(id(item)) != item._history_state_token()
+            if hasattr(item, "_history_revision")
+            and (
+                (item.symbol, item._history_revision) not in revisions
+                or item._current_member_revisions() != getattr(item, "_member_history_revisions", ())
+            )
         ]
         members = ", ".join(changed) or "nested portfolio"
         raise ValueError(

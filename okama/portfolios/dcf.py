@@ -103,6 +103,7 @@ class PortfolioDCF:
         float
             Cash flow discount rate.
         """
+        self.parent._sync_member_history()
         return self._discount_rate
 
     @discount_rate.setter
@@ -116,11 +117,14 @@ class PortfolioDCF:
             if self._discount_rate is None:
                 # if time series is too short (<12 month) CAGR is not defined
                 self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
+            self._discount_rate_inferred = True
         elif discount_rate is None:  # and not hasattr(self.parent, "inflation")
             self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
+            self._discount_rate_inferred = True
         else:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
+            self._discount_rate_inferred = False
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
