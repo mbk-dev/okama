@@ -52,33 +52,59 @@ def histories(monkeypatch: pytest.MonkeyPatch) -> dict[str, pd.Series]:
     return data
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-@pytest.mark.parametrize(("second", "period"), [("B.US", "month"), ("C.US", "year"), ("C.US", "none")])
-def test_switch_matches_fresh_history(
-    histories: dict, mocker: MockerFixture, enabled: bool, second: str, period: str
-) -> None:
-    args = {
-        "assets": ["A.US", second],
-        "weights": [0.3, 0.7],
-        "symbol": "test.PF",
-        "rebalancing_strategy": ok.Rebalance(period=period),
+@pytest.fixture(params=[("B.US", "month"), ("C.US", "year"), ("C.US", "none")])
+def portfolio_pair(histories: dict, request: pytest.FixtureRequest) -> dict[bool, ok.Portfolio]:
+    second, period = request.param
+    return {
+        enabled: ok.Portfolio(
+            ["A.US", second],
+            weights=[0.3, 0.7],
+            symbol="test.PF",
+            rebalancing_strategy=ok.Rebalance(period=period),
+            inflation=enabled,
+        )
+        for enabled in (False, True)
     }
-    source = ok.Portfolio(**args, inflation=not enabled)
-    fresh = ok.Portfolio(**args, inflation=enabled)
-    original = source.wealth_index.copy()
-    ror = mocker.spy(QueryData, "get_ror")
-    macro = mocker.spy(QueryData, "get_macro_ts")
 
-    result = source.with_inflation(enabled)
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_switch_matches_fresh_history(portfolio_pair: dict[bool, ok.Portfolio], enabled: bool) -> None:
+    fresh = portfolio_pair[enabled]
+    result = portfolio_pair[not enabled].with_inflation(enabled)
+    assert result.symbol == fresh.symbol
     assert len(result.ror) == (19 if enabled else 24)
     assert (result.first_date, result.last_date, result.pl) == (fresh.first_date, fresh.last_date, fresh.pl)
     pd.testing.assert_frame_equal(result.assets_ror, fresh.assets_ror)
     pd.testing.assert_series_equal(result.ror, fresh.ror)
     pd.testing.assert_frame_equal(result.wealth_index, fresh.wealth_index)
     assert ("USD.INFL" in result.wealth_index) == enabled
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_switch_leaves_source_unchanged(portfolio_pair: dict[bool, ok.Portfolio], enabled: bool) -> None:
+    source = portfolio_pair[not enabled]
+    original = source.wealth_index.copy()
+    result = source.with_inflation(enabled)
+    assert result is not source
+    assert hasattr(source, "inflation") != enabled
     pd.testing.assert_frame_equal(source.wealth_index, original)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_same_mode_returns_existing_portfolio(portfolio_pair: dict[bool, ok.Portfolio], enabled: bool) -> None:
+    result = portfolio_pair[not enabled].with_inflation(enabled)
+    assert hasattr(result, "inflation") == enabled
     assert result.with_inflation(enabled) is result
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_switch_downloads_only_missing_inflation(
+    portfolio_pair: dict[bool, ok.Portfolio], mocker: MockerFixture, enabled: bool
+) -> None:
+    ror = mocker.spy(QueryData, "get_ror")
+    macro = mocker.spy(QueryData, "get_macro_ts")
+    result = portfolio_pair[not enabled].with_inflation(enabled)
+    assert hasattr(result, "inflation") == enabled
     ror.assert_not_called()
     if enabled:
         macro.assert_called_once_with("USD.INFL", None, None, period="M")
@@ -139,7 +165,9 @@ def test_switch_keeps_nested_member(histories: dict, mocker: MockerFixture) -> N
     member = ok.Portfolio(["A.US"], inflation=False)
     source = ok.Portfolio([member, "B.US"], inflation=False)
     ror = mocker.spy(QueryData, "get_ror")
-    assert source.with_inflation(True)[0] is member
+    result = source.with_inflation(True)
+    assert result.inflation == "USD.INFL"
+    assert result[0] is member
     ror.assert_not_called()
 
 
@@ -208,4 +236,6 @@ def test_explicit_inflation_indexation_keeps_resolved_rate_when_disabled(histori
 def test_disabled_cashflows_stay_disabled(histories: dict) -> None:
     source = ok.Portfolio(["A.US"])
     source.dcf.cashflow_parameters = None
-    assert source.with_inflation(False).dcf.cashflow_parameters is None
+    result = source.with_inflation(False)
+    assert not hasattr(result, "inflation")
+    assert result.dcf.cashflow_parameters is None
