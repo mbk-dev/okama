@@ -3,7 +3,6 @@
 from copy import copy, deepcopy
 from typing import Self
 
-
 from okama.api.request_scope import data_request_scope
 from okama.asset_list import AssetList
 from okama.common.make_asset_list import ListMaker
@@ -27,6 +26,12 @@ class PortfolioHistory(ListMaker):
         self.dcf.mc._clear_cf_cache()
         self._ror = returns
         self.dcf.mc.ror = returns
+        if hasattr(self, "inflation"):
+            if self.dcf._discount_rate_input is None:
+                self.dcf.discount_rate = None
+            strategy = self.dcf.cashflow_parameters
+            if hasattr(strategy, "_indexation_input") and strategy._indexation_input in (None, "inflation"):
+                strategy.indexation = strategy._indexation_input
         self._history_revision += 1
 
     @ListMaker.first_date.setter
