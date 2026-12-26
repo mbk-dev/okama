@@ -1,0 +1,191 @@
+"""Offline portfolio history and cash-flow contracts for switching inflation."""
+
+import warnings
+
+import pandas as pd
+import pytest
+from pytest_mock import MockerFixture
+
+import okama as ok
+from okama.api.data_queries import QueryData
+
+
+@pytest.fixture
+def histories(monkeypatch: pytest.MonkeyPatch) -> dict[str, pd.Series]:
+    months = pd.period_range("2020-01", "2021-12", freq="M")
+    data = {
+        symbol: pd.Series(rate, index=months, name=symbol)
+        for symbol, rate in {
+            "A.US": 0.01,
+            "B.US": -0.01,
+            "C.US": 0.02,
+            "EURUSD.FX": 0.03,
+            "USD.FX": 0.0,
+            "USDGBP.FX": 0.01,
+            "GBP.FX": 0.0,
+        }.items()
+    }
+    data["USD.INFL"] = pd.Series(0.005, index=months[2:-3], name="USD.INFL")
+    data["GBP.INFL"] = pd.Series(0.002, index=months[:-1], name="GBP.INFL")
+
+    def info(symbol: str) -> dict[str, str]:
+        ccy = {"C.US": "EUR", "GBP.FX": "GBP", "GBP.INFL": "GBP"}.get(symbol, "USD")
+        return {
+            "code": symbol.split(".")[0],
+            "name": symbol,
+            "country": "US",
+            "exchange": "X",
+            "isin": "test",
+            "type": "ETF",
+            "currency": ccy,
+        }
+
+    def series(
+        symbol: str, first_date: str | None = None, last_date: str | None = None, period: str = "M"
+    ) -> pd.Series:
+        return data[symbol].loc[first_date:last_date].copy()
+
+    monkeypatch.setattr("okama.api.namespaces.get_assets_namespaces", lambda: ["US", "FX"])
+    monkeypatch.setattr(QueryData, "get_symbol_info", staticmethod(info))
+    monkeypatch.setattr(QueryData, "get_ror", staticmethod(series))
+    monkeypatch.setattr(QueryData, "get_macro_ts", staticmethod(series))
+    return data
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize(("second", "period"), [("B.US", "month"), ("C.US", "year"), ("C.US", "none")])
+def test_switch_matches_fresh_history(
+    histories: dict, mocker: MockerFixture, enabled: bool, second: str, period: str
+) -> None:
+    args = {
+        "assets": ["A.US", second],
+        "weights": [0.3, 0.7],
+        "symbol": "test.PF",
+        "rebalancing_strategy": ok.Rebalance(period=period),
+    }
+    source = ok.Portfolio(**args, inflation=not enabled)
+    fresh = ok.Portfolio(**args, inflation=enabled)
+    original = source.wealth_index.copy()
+    ror = mocker.spy(QueryData, "get_ror")
+    macro = mocker.spy(QueryData, "get_macro_ts")
+
+    result = source.with_inflation(enabled)
+
+    assert len(result.ror) == (19 if enabled else 24)
+    assert (result.first_date, result.last_date, result.pl) == (fresh.first_date, fresh.last_date, fresh.pl)
+    pd.testing.assert_frame_equal(result.assets_ror, fresh.assets_ror)
+    pd.testing.assert_series_equal(result.ror, fresh.ror)
+    pd.testing.assert_frame_equal(result.wealth_index, fresh.wealth_index)
+    assert ("USD.INFL" in result.wealth_index) == enabled
+    pd.testing.assert_frame_equal(source.wealth_index, original)
+    assert result.with_inflation(enabled) is result
+    ror.assert_not_called()
+    if enabled:
+        macro.assert_called_once_with("USD.INFL", None, None, period="M")
+    else:
+        macro.assert_not_called()
+
+
+def test_discontinued_fund(histories: dict) -> None:
+    histories["B.US"] = histories["B.US"].loc[:"2021-06"]
+    inflation = pd.Series(0.005, index=histories["A.US"].index, name="USD.INFL")
+    inflation.loc["2021-07":] = 0.1
+    histories["USD.INFL"] = inflation
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        source = ok.Portfolio(["A.US", "B.US"], last_date="2021-12", inflation=False)
+        result = source.with_inflation(True)
+        restored = result.with_inflation(False)
+    assert result.last_date == restored.last_date == pd.Timestamp("2021-06-01")
+    assert result.wealth_index.index[-1] == pd.Period("2021-06", freq="M")
+    assert result.inflation_ts.index.equals(source.ror.index)
+    assert result.dcf.cashflow_parameters.indexation == pytest.approx(1.005**12 - 1)
+    pd.testing.assert_series_equal(restored.ror, source.ror)
+
+
+def test_requested_window_survives_switch_and_reload(histories: dict, mocker: MockerFixture) -> None:
+    source = ok.Portfolio(["A.US", "B.US"], first_date="2020-02", last_date="2021-11", inflation=False)
+    _ = source.assets_first_dates
+    ror = mocker.spy(QueryData, "get_ror")
+    with pytest.warns(UserWarning, match="2021-11.*USD.INFL.*2021-09"):
+        result = source.with_inflation(True)
+    restored = result.with_inflation(False)
+    ror.assert_not_called()
+    pd.testing.assert_series_equal(restored.ror, source.ror)
+    assert "USD.INFL" not in source.assets_first_dates
+    assert result.assets_last_dates["USD.INFL"] == pd.Timestamp("2021-09")
+    restored.first_date = "2020-06"
+    restored.currency = "GBP"
+    switched = restored.with_inflation(True)
+    assert switched.inflation == "GBP.INFL"
+    assert (switched.first_date, switched.last_date) == (pd.Timestamp("2020-06"), pd.Timestamp("2021-11"))
+    assert switched.assets_ror["A.US"].iloc[0] == pytest.approx(0.0201)
+
+
+@pytest.mark.parametrize("count", [0, 12])
+def test_missing_inflation_overlap_matches_constructor(histories: dict, count: int) -> None:
+    histories["USD.INFL"] = pd.Series(0.003, index=pd.period_range("2018-01", periods=count, freq="M"), name="USD.INFL")
+    source = ok.Portfolio(["A.US"], inflation=False)
+    original = source.ror.copy()
+    with pytest.raises(IndexError):
+        ok.Portfolio(["A.US"], inflation=True)
+    with pytest.raises(IndexError):
+        source.with_inflation(True)
+    pd.testing.assert_series_equal(source.ror, original)
+    assert not hasattr(source, "inflation")
+
+
+def test_switch_keeps_nested_member(histories: dict, mocker: MockerFixture) -> None:
+    member = ok.Portfolio(["A.US"], inflation=False)
+    source = ok.Portfolio([member, "B.US"], inflation=False)
+    ror = mocker.spy(QueryData, "get_ror")
+    assert source.with_inflation(True)[0] is member
+    ror.assert_not_called()
+
+
+def test_switch_recalculates_automatic_rates(histories: dict) -> None:
+    source = ok.Portfolio(["A.US"], inflation=False)
+    source.dcf.cashflow_parameters.frequency = "month"
+    source.dcf.cashflow_parameters.amount = 100
+    original = source.dcf.cash_flow_ts(discounting="fv").copy()
+    result = source.with_inflation(True)
+    strategy = result.dcf.cashflow_parameters
+    assert strategy.parent is strategy.portfolio is result
+    assert result.dcf.discount_rate == pytest.approx(1.005**12 - 1)
+    assert result.dcf.cash_flow_ts(discounting="fv").iloc[12] == pytest.approx(100 * 1.005**12)
+    pd.testing.assert_series_equal(result.with_inflation(False).dcf.cash_flow_ts(discounting="fv"), original)
+    assert source.dcf.cashflow_parameters.parent is source
+
+
+def test_switch_preserves_explicit_settings_independently(histories: dict) -> None:
+    source = ok.Portfolio(["A.US", "B.US"], inflation=False)
+    source.dcf.discount_rate = 0.07
+    source.dcf.cashflow_parameters.indexation = 0.03
+    source.dcf.cashflow_parameters.extra_cashflow_ts = {"2020-05": 150}
+    source.dcf.set_mc_parameters(distribution="lognorm", period=3, mc_number=5, seed=42)
+    result = source.with_inflation(True)
+    assert result.dcf.discount_rate == 0.07
+    assert result.dcf.cashflow_parameters.indexation == 0.03
+    assert result.dcf.cashflow_parameters.extra_cashflow_ts == {"2020-05": 150}
+    mc = result.dcf.mc
+    assert (mc.distribution, mc.period, mc.mc_number, mc.seed) == ("lognorm", 3, 5, 42)
+    pd.testing.assert_series_equal(mc.ror, result.ror)
+    result.dcf.cashflow_parameters.extra_cashflow_ts.clear()
+    result.rebalancing_strategy.period = "year"
+    assert source.dcf.cashflow_parameters.extra_cashflow_ts == {"2020-05": 150}
+    assert source.rebalancing_strategy.period == "month"
+
+
+def test_explicit_inflation_indexation_keeps_resolved_rate_when_disabled(histories: dict) -> None:
+    source = ok.Portfolio(["A.US"])
+    source.dcf.cashflow_parameters.indexation = "inflation"
+    nominal = source.with_inflation(False)
+    assert nominal.dcf.cashflow_parameters.indexation == pytest.approx(1.005**12 - 1)
+    histories["USD.INFL"] *= 2
+    assert nominal.with_inflation(True).dcf.cashflow_parameters.indexation == pytest.approx(1.01**12 - 1)
+
+
+def test_disabled_cashflows_stay_disabled(histories: dict) -> None:
+    source = ok.Portfolio(["A.US"])
+    source.dcf.cashflow_parameters = None
+    assert source.with_inflation(False).dcf.cashflow_parameters is None

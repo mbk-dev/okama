@@ -158,15 +158,14 @@ class CashFlow:
     extra_cashflow_ts = time_series_dic
 
     def _make_series_from_dic(self):
-        """
-        Create cash flow time series in form of Pandas.Series.
-        """
+        """Create a monthly cash flow series."""
         self.time_series = pd.Series(self._time_series_dic, dtype=float)
         self.time_series.index = pd.to_datetime(self.time_series.index).to_period("M")
         self.time_series = self.time_series.sort_index()
         self.time_series.name = "cashflow_ts"
 
     def _set_indexation(self, indexation: str | float | None) -> None:
+        requested = indexation
         if indexation is None or indexation == "inflation":
             if hasattr(self.portfolio, "inflation"):
                 indexation = self.portfolio.get_cagr().iloc[-1].loc[self.portfolio.inflation]
@@ -176,6 +175,7 @@ class CashFlow:
                 indexation = settings.DEFAULT_DISCOUNT_RATE
         else:
             validators.validate_real("indexation", indexation)
+        self._indexation_input = requested
         self._indexation = indexation
         self._clear_cf_cache()
 

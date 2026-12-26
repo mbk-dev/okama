@@ -114,13 +114,13 @@ class PortfolioDCF:
         if discount_rate is None and hasattr(self.parent, "inflation"):
             self._discount_rate = helpers.Frame.get_cagr(self.parent.inflation_ts)
             if self._discount_rate is None:
-                # if time series is too short (<12 month) CAGR is not defined
                 self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
-        elif discount_rate is None:  # and not hasattr(self.parent, "inflation")
+        elif discount_rate is None:
             self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
         else:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
+        self._discount_rate_input = discount_rate
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
