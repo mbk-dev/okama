@@ -157,6 +157,23 @@ def test_switch_recalculates_automatic_rates(histories: dict) -> None:
     assert source.dcf.cashflow_parameters.parent is source
 
 
+@pytest.mark.parametrize("indexation", [None, "inflation"])
+def test_currency_reload_updates_inflation_rates(histories: dict, indexation: str | None) -> None:
+    result = ok.Portfolio(["A.US"], inflation=False).with_inflation(True)
+    result.dcf.cashflow_parameters.indexation = indexation
+    result.currency = "GBP"
+    assert result.dcf.discount_rate == pytest.approx(1.002**12 - 1)
+    assert result.dcf.cashflow_parameters.indexation == pytest.approx(1.002**12 - 1)
+
+
+def test_date_reload_updates_inflation_rates(histories: dict) -> None:
+    histories["USD.INFL"].loc["2020-10":] = 0.01
+    result = ok.Portfolio(["A.US"], inflation=False).with_inflation(True)
+    result.first_date = "2020-10"
+    assert result.dcf.discount_rate == pytest.approx(1.01**12 - 1)
+    assert result.dcf.cashflow_parameters.indexation == pytest.approx(1.01**12 - 1)
+
+
 def test_switch_preserves_explicit_settings_independently(histories: dict) -> None:
     source = ok.Portfolio(["A.US", "B.US"], inflation=False)
     source.dcf.discount_rate = 0.07
@@ -170,6 +187,9 @@ def test_switch_preserves_explicit_settings_independently(histories: dict) -> No
     mc = result.dcf.mc
     assert (mc.distribution, mc.period, mc.mc_number, mc.seed) == ("lognorm", 3, 5, 42)
     pd.testing.assert_series_equal(mc.ror, result.ror)
+    result.currency = "GBP"
+    assert result.dcf.discount_rate == 0.07
+    assert result.dcf.cashflow_parameters.indexation == 0.03
     result.dcf.cashflow_parameters.extra_cashflow_ts.clear()
     result.rebalancing_strategy.period = "year"
     assert source.dcf.cashflow_parameters.extra_cashflow_ts == {"2020-05": 150}

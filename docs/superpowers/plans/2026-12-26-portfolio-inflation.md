@@ -53,4 +53,4 @@ assert result.last_date == pd.Timestamp("2021-06-01")
 - [x] Run `uv run pytest tests/portfolio -q` and `uv run pytest -q`. Expected: all pass.
 - [x] Run `uv run ruff check .` and `uv run ruff format --check .`. Expected: both clean.
 - [x] Compare fresh construction and switching with `uv run python -m analytics.benchmark_portfolio_inflation --ccy USD` and repeat for RUB. Expected: identical returns and wealth indexes for every pair.
-- [ ] Commit the tested feature and review the branch against the linked issues.
+- [x] Commit the tested feature and review the branch against the linked issues.
