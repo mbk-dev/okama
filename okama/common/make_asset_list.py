@@ -142,16 +142,20 @@ class ListMaker(ABC):
 
     def _sync_member_history(self) -> None:
         """Reject calculations when a nested reloadable member changed after construction."""
-        revisions = getattr(self, "_member_history_revisions", ())
-        if not revisions or self._current_member_revisions() == revisions:
+        revisions = getattr(self, "_member_history_revisions", None)
+        current = self._current_member_revisions()
+        if not current and not revisions:
+            return
+        if current == revisions:
             return
         changed = [
             item.symbol
             for item in self.asset_obj_dict.values()
             if hasattr(item, "_history_revision")
             and (
-                (item.symbol, item._history_revision) not in revisions
-                or item._current_member_revisions() != getattr(item, "_member_history_revisions", ())
+                revisions is None
+                or (item.symbol, item._history_revision) not in revisions
+                or item._current_member_revisions() != getattr(item, "_member_history_revisions", None)
             )
         ]
         members = ", ".join(changed) or "nested portfolio"

@@ -250,6 +250,7 @@ class FinPlan:
         if revisions != self._history_revisions:
             self.clear_cache()
             self._history_revisions = revisions
+            self._sync_inferred_discount_rate()
 
     def __repr__(self) -> str:
         stages = ", ".join(f"{s.name or s.portfolio.symbol}:{s.period}y" for s in self.stages)
@@ -330,37 +331,42 @@ class FinPlan:
         self.clear_cache()
         self._initial_investment = float(initial_investment)
 
+    def _resolve_inferred_discount_rate(self) -> tuple[float, str]:
+        if hasattr(self.base_portfolio, "inflation"):
+            rate = helpers.Frame.get_cagr(self.base_portfolio.inflation_ts)
+            if rate is not None:
+                return rate, "first stage inflation CAGR"
+        return settings.DEFAULT_DISCOUNT_RATE, "settings.DEFAULT_DISCOUNT_RATE"
+
+    def _sync_inferred_discount_rate(self) -> None:
+        if getattr(self, "_discount_rate_inferred", False) and self.base_portfolio._history_revision != getattr(
+            self, "_discount_rate_revision", None
+        ):
+            self._discount_rate, _ = self._resolve_inferred_discount_rate()
+            self._discount_rate_revision = self.base_portfolio._history_revision
+            self._mc_wealth_fv = None
+            self._mc_cash_flow_fv = None
+
     @property
     def discount_rate(self) -> float:
         """Annual effective discount rate used for the whole horizon."""
         self.base_portfolio._sync_member_history()
-        if getattr(self, "_discount_rate_inferred", False) and self.base_portfolio._history_revision != getattr(
-            self, "_discount_rate_revision", None
-        ):
-            self.discount_rate = None
+        self._sync_inferred_discount_rate()
         return self._discount_rate
 
     @discount_rate.setter
     def discount_rate(self, discount_rate: float | None):
         self.clear_cache()
-        if discount_rate is None and hasattr(self.base_portfolio, "inflation"):
-            rate = helpers.Frame.get_cagr(self.base_portfolio.inflation_ts)
-            self._discount_rate = settings.DEFAULT_DISCOUNT_RATE if rate is None else rate
-            self._discount_rate_inferred = True
-        elif discount_rate is None:
-            self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
+        if discount_rate is None:
+            self._discount_rate, source = self._resolve_inferred_discount_rate()
             self._discount_rate_inferred = True
         else:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
             self._discount_rate_inferred = False
+            source = ""
         self._discount_rate_revision = self.base_portfolio._history_revision
         if discount_rate is None:
-            source = (
-                "first stage inflation CAGR"
-                if hasattr(self.base_portfolio, "inflation") and rate is not None
-                else "settings.DEFAULT_DISCOUNT_RATE"
-            )
             logger.info(f"FinPlan '{self.name}' automatically chose discount_rate={self._discount_rate} from {source}.")
 
     @property

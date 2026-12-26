@@ -568,3 +568,43 @@ def test_legacy_pre_pr_pickles_migrate_renamed_property_backing_attributes(
     assert roundtripped.currencies == al_no_infl.currencies
     assert roundtripped.pl == al_no_infl.pl
     assert roundtripped.period_length == al_no_infl.period_length
+
+    # Legacy nested AssetList missing _member_history_revisions must reject stale reads.
+    nested_al = ok.AssetList([equity_portfolio, "EQ3.US"], ccy="USD", inflation=False)
+    restored_nested_al = _simulate_legacy_unpickle(nested_al, list_renames, drop_keys=("_member_history_revisions",))
+    with pytest.raises(ValueError, match="Nested portfolio history changed"):
+        _ = restored_nested_al.currencies
+
+    # Legacy nested Portfolio missing _member_history_revisions reloads and tracks future mutations.
+    restored_pf = _simulate_legacy_unpickle(pf, list_renames, drop_keys=("_member_history_revisions",))
+    equity_portfolio.first_date = "2010-01"
+    fresh_pf = ok.Portfolio([equity_portfolio, "EQ3.US"], ccy="USD", inflation=True, symbol="legacy.PF")
+    pd.testing.assert_series_equal(restored_pf.ror, fresh_pf.ror)
+    assert restored_pf._member_history_revisions == restored_pf._current_member_revisions()
+
+
+def test_finplan_draw_return_paths_preserved_when_reading_refreshed_discount_rate(
+    equity_portfolio: ok.Portfolio,
+    _finplan_offline_assets: dict[str, pd.PeriodIndex],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_offline_inflation(monkeypatch, _finplan_offline_assets["index"])
+    member = equity_portfolio
+    outer = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+    plan = ok.FinPlan(
+        [ok.FinPlanStage(outer, 1)],
+        initial_investment=10_000.0,
+        mc_number=3,
+        seed=None,
+    )
+
+    member.first_date = "2010-01"
+    drawn = plan.draw_return_paths()
+    assert plan._return_paths is not None
+    # Reading discount_rate after draw_return_paths must not discard retained paths.
+    fresh = ok.Portfolio([member, "EQ3.US"], ccy="USD", inflation=True, symbol="outer.PF")
+    assert plan.discount_rate == pytest.approx(ok.FinPlan([ok.FinPlanStage(fresh, 1)], mc_number=3, seed=1).discount_rate)
+    assert plan._return_paths is not None
+    drawn_again = plan.draw_return_paths()
+    for p1, p2 in zip(drawn, drawn_again, strict=True):
+        pd.testing.assert_frame_equal(p1, p2)

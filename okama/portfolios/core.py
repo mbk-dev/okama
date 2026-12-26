@@ -108,8 +108,11 @@ class Portfolio(make_asset_list.ListMaker):
         """Reload this portfolio when any nested portfolio member changed its history."""
         if getattr(self, "_syncing_member_history", False):
             return
-        revisions = getattr(self, "_member_history_revisions", ())
-        if not revisions or self._current_member_revisions() == revisions:
+        revisions = getattr(self, "_member_history_revisions", None)
+        current = self._current_member_revisions()
+        if not current and not revisions:
+            return
+        if current == revisions:
             return
         self._syncing_member_history = True
         try:
