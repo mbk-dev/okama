@@ -9,7 +9,7 @@ the nominal portfolio is already available.
 | USD | 362.60 ms | 118.18 ms | 3.07× | 10 → 2 |
 | RUB | 401.09 ms | 118.08 ms | 3.40× | 12 → 2 |
 
-The [benchmark](../../analytics/benchmark_portfolio_inflation.py) used SPY.US,
+The [benchmark](https://github.com/mbk-dev/okama/blob/b0158b329ba06888cfb613dac68f2347465d3ab5/analytics/benchmark_portfolio_inflation.py) used SPY.US,
 BND.US and GLD.US at weights 50%, 30% and 20% with monthly rebalancing.
 January 2010 through December 2025 provided 192 shared months. The RUB case
 also required currency conversion. Both switches requested only inflation
