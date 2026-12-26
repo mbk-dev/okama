@@ -857,6 +857,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
         >>> ax.legend()
         >>> plt.show()
         """
+        self._sync_member_history()
         if self._ef_points.empty:
             target_rs = self.mean_return_range
             if type(self) is EfficientFrontierSingle and "minimize_risk" not in vars(self):
@@ -932,6 +933,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
         >>> ax.set_ylabel("Return (CAGR)")
         >>> plt.show()
         """
+        self._sync_member_history()
         if self._mdp_points.empty:
             target_rs = self.mean_return_range
             rows_list = []  # Collect all rows to concatenate once at the end

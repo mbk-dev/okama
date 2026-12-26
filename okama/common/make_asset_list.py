@@ -66,7 +66,7 @@ class ListMaker(ABC):
             self._history_end,
             self.names,
             self.local_names,
-            self.currencies,
+            self._currencies,
             self._assets_first_dates,
             self._assets_last_dates,
             self._assets_ror,
@@ -89,26 +89,84 @@ class ListMaker(ABC):
                     stacklevel=2,
                 )
             self._history_end = min(self._history_end, self.inflation_last_date)
-            self.inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[
+            self._inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[
                 self._history_start : self._history_end
             ]
             # Add inflation to the date range dict
             self._assets_first_dates.update({self.inflation: self.inflation_first_date})
             self._assets_last_dates.update({self.inflation: self.inflation_last_date})
         self._assets_ror: pd.DataFrame = self._assets_ror[self._history_start : self._history_end]
-        self.period_length: float = round(
+        self._period_length: float = round(
             (self._history_end - self._history_start) / np.timedelta64(365, "D"), ndigits=2
         )
-        self.pl = settings.PeriodLength(
+        self._pl = settings.PeriodLength(
             self._assets_ror.shape[0] // settings._MONTHS_PER_YEAR,
             self._assets_ror.shape[0] % settings._MONTHS_PER_YEAR,
         )
-        self._pl_txt = f"{self.pl.years} years, {self.pl.months} months"
+        self._pl_txt = f"{self._pl.years} years, {self._pl.months} months"
         self._dividend_yield: pd.DataFrame = pd.DataFrame(dtype=float)
         self._assets_dividends_ts: pd.DataFrame = pd.DataFrame(dtype=float)
+        self._member_history_revisions: tuple[tuple[str, int], ...] = self._current_member_revisions()
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        migrated = dict(state)
+        for old_name, new_name in (
+            ("currencies", "_currencies"),
+            ("pl", "_pl"),
+            ("period_length", "_period_length"),
+            ("inflation_ts", "_inflation_ts"),
+        ):
+            if old_name in migrated and new_name not in migrated:
+                migrated[new_name] = migrated.pop(old_name)
+        self.__dict__.update(migrated)
+
+    def _current_member_revisions(
+        self,
+        _visited: set[int] | None = None,
+    ) -> tuple[tuple[str, int], ...]:
+        """Collect a flat, pickle-stable (symbol, revision) signature of nested reloadable members."""
+        visited = set() if _visited is None else _visited
+        obj_id = id(self)
+        if obj_id in visited:
+            return ()
+        visited.add(obj_id)
+        revisions: list[tuple[str, int]] = []
+        for item in self.asset_obj_dict.values():
+            if hasattr(item, "_history_revision"):
+                item_id = id(item)
+                if item_id in visited:
+                    continue
+                revisions.append((item.symbol, item._history_revision))
+                revisions.extend(item._current_member_revisions(visited))
+        return tuple(revisions)
+
+    def _sync_member_history(self) -> None:
+        """Reject calculations when a nested reloadable member changed after construction."""
+        revisions = getattr(self, "_member_history_revisions", None)
+        current = self._current_member_revisions()
+        if not current and not revisions:
+            return
+        if current == revisions:
+            return
+        changed = [
+            item.symbol
+            for item in self.asset_obj_dict.values()
+            if hasattr(item, "_history_revision")
+            and (
+                revisions is None
+                or (item.symbol, item._history_revision) not in revisions
+                or item._current_member_revisions() != getattr(item, "_member_history_revisions", None)
+            )
+        ]
+        members = ", ".join(changed) or "nested portfolio"
+        raise ValueError(
+            f"Nested portfolio history changed for {members}; "
+            f"rebuild {type(self).__name__} to keep returns, prices, and holdings aligned."
+        )
 
     @property
     def first_date(self) -> pd.Timestamp:
+        self._sync_member_history()
         return self._history_start
 
     @first_date.setter
@@ -117,11 +175,50 @@ class ListMaker(ABC):
 
     @property
     def last_date(self) -> pd.Timestamp:
+        self._sync_member_history()
         return self._history_end
 
     @last_date.setter
     def last_date(self, value: pd.Timestamp) -> None:
         self._history_end = value
+
+    @property
+    def currencies(self) -> dict[str, str]:
+        self._sync_member_history()
+        return self._currencies
+
+    @currencies.setter
+    def currencies(self, value: dict[str, str]) -> None:
+        self._currencies = value
+
+    @property
+    def pl(self) -> settings.PeriodLength:
+        self._sync_member_history()
+        return self._pl
+
+    @pl.setter
+    def pl(self, value: settings.PeriodLength) -> None:
+        self._pl = value
+
+    @property
+    def period_length(self) -> float:
+        self._sync_member_history()
+        return self._period_length
+
+    @period_length.setter
+    def period_length(self, value: float) -> None:
+        self._period_length = value
+
+    @property
+    def inflation_ts(self) -> pd.Series:
+        if not hasattr(self, "_inflation_ts"):
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute 'inflation_ts'")
+        self._sync_member_history()
+        return self._inflation_ts
+
+    @inflation_ts.setter
+    def inflation_ts(self, value: pd.Series) -> None:
+        self._inflation_ts = value
 
     def _load_history_dates(self) -> None:
         if self._dates_loaded:
@@ -152,12 +249,14 @@ class ListMaker(ABC):
     @property
     def assets_first_dates(self) -> dict[str, pd.Timestamp]:
         """First available monthly returns, independent of the selected window."""
+        self._sync_member_history()
         self._load_history_dates()
         return self._assets_first_dates
 
     @property
     def assets_last_dates(self) -> dict[str, pd.Timestamp]:
         """Last available monthly returns, independent of the selected window."""
+        self._sync_member_history()
         self._load_history_dates()
         return self._assets_last_dates
 
@@ -288,6 +387,8 @@ class ListMaker(ABC):
         fx_cache: dict[tuple[str, pd.Timestamp, pd.Timestamp], asset.Asset] = {}
         ror_series_list: list[pd.Series] = []
         for asset_item in self.asset_obj_dict.values():
+            if hasattr(asset_item, "_sync_member_history"):
+                asset_item._sync_member_history()
             # get asset own first and last dates
             asset_own_first_date = asset_item.first_date
             asset_own_last_date = asset_item.last_date
@@ -473,6 +574,7 @@ class ListMaker(ABC):
         pd.DataFrame
             DataFrame with assets' rate of return and inflation.
         """
+        self._sync_member_history()
         if hasattr(self, "inflation"):
             return pd.concat([self._assets_ror, self.inflation_ts], axis=1, join="inner")
         else:
@@ -551,6 +653,7 @@ class ListMaker(ABC):
         pd.DataFrame
             Monthly dividend time series for all assets.
         """
+        self._sync_member_history()
         if remove_forecast and not self._assets_dividends_ts.empty:
             return self._assets_dividends_ts
         if fx_rates is None:
@@ -610,6 +713,7 @@ class ListMaker(ABC):
         pd.DataFrame
             Monthly time series of LTM dividend yield for each asset.
         """
+        self._sync_member_history()
         if self._dividend_yield.empty:
             frame = {}
             fx_rates: dict[str, pd.Series] = {}
@@ -697,6 +801,7 @@ class ListMaker(ABC):
         DataFrame
             Rate of return monthly data.
         """
+        self._sync_member_history()
         return self._assets_ror
 
     @property
@@ -721,6 +826,7 @@ class ListMaker(ABC):
 
     @data_request_scope()
     def _get_assets_close_monthly(self, fx_rates: dict[str, pd.Series]) -> pd.DataFrame:
+        self._sync_member_history()
         series_list = []
         for x in self.asset_obj_dict.values():
             series = (
@@ -852,6 +958,7 @@ class ListMaker(ABC):
         ... )
         >>> plt.show()
         """
+        self._sync_member_history()
         risk_monthly = self._assets_ror.std()
         mean_return_monthly = self._assets_ror.mean()
         risks = helpers.Float.annualize_risk(risk_monthly, mean_return_monthly)

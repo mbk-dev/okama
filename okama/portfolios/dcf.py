@@ -103,6 +103,11 @@ class PortfolioDCF:
         float
             Cash flow discount rate.
         """
+        self.parent._sync_member_history()
+        if getattr(self, "_discount_rate_inferred", False) and getattr(
+            self.parent, "_history_revision", None
+        ) != getattr(self, "_discount_rate_revision", None):
+            self.discount_rate = None
         return self._discount_rate
 
     @discount_rate.setter
@@ -116,11 +121,15 @@ class PortfolioDCF:
             if self._discount_rate is None:
                 # if time series is too short (<12 month) CAGR is not defined
                 self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
+            self._discount_rate_inferred = True
         elif discount_rate is None:  # and not hasattr(self.parent, "inflation")
             self._discount_rate = settings.DEFAULT_DISCOUNT_RATE
+            self._discount_rate_inferred = True
         else:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
+            self._discount_rate_inferred = False
+        self._discount_rate_revision = getattr(self.parent, "_history_revision", None)
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
@@ -253,6 +262,7 @@ class PortfolioDCF:
         """
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
+        self.parent._sync_member_history()
         if self._wealth_index_fv.empty:
             df = self.parent._add_inflation()
             infl_symbol = self.parent.inflation if hasattr(self.parent, "inflation") else None
@@ -312,6 +322,7 @@ class PortfolioDCF:
         """
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
+        self.parent._sync_member_history()
         if self._cash_flow_fv.empty:
             df = self.parent.ror
             self._cash_flow_fv = dcf_calculations.get_cash_flow_fv(

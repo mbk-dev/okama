@@ -104,6 +104,25 @@ class Portfolio(make_asset_list.ListMaker):
         except AttributeError:
             pass
 
+    def _sync_member_history(self) -> None:
+        """Reload this portfolio when any nested portfolio member changed its history."""
+        if getattr(self, "_syncing_member_history", False):
+            return
+        revisions = getattr(self, "_member_history_revisions", None)
+        current = self._current_member_revisions()
+        if not current and not revisions:
+            return
+        if current == revisions:
+            return
+        self._syncing_member_history = True
+        try:
+            for item in self.asset_obj_dict.values():
+                if hasattr(item, "_sync_member_history"):
+                    item._sync_member_history()
+            self._reload_history(self._requested_first_date, self._requested_last_date, self.currency)
+        finally:
+            self._syncing_member_history = False
+
     def _reload_history(self, first_date: str | None, last_date: str | None, ccy: str) -> None:
         # Load before replacing state so failed requests leave the portfolio intact.
         history = AssetList(
@@ -113,6 +132,7 @@ class Portfolio(make_asset_list.ListMaker):
             raise ValueError("No common return observations in the selected date range.")
         returns = self._calculate_returns(history.assets_ror)
         self.__dict__.update(vars(history))
+        self._member_history_revisions = history._member_history_revisions
         self.__dict__.pop("_dividend_padding", None)
         self._clear_cache()
         self.dcf.mc._clear_cf_cache()
@@ -392,6 +412,7 @@ class Portfolio(make_asset_list.ListMaker):
         >>> pf.ror.plot(kind="bar")
         >>> plt.show()
         """
+        self._sync_member_history()
         if self._ror.empty:
             self._ror = self._calculate_returns(self.assets_ror)
         return self._ror
