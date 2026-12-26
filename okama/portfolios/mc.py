@@ -220,6 +220,12 @@ class MonteCarlo:
         self._cagr_revision: int | None = None
         self._ror = self.parent.parent.ror
 
+    def __setstate__(self, state: dict[str, object]) -> None:
+        migrated = dict(state)
+        if "ror" in migrated and "_ror" not in migrated:
+            migrated["_ror"] = migrated.pop("ror")
+        self.__dict__.update(migrated)
+
     @property
     def ror(self) -> pd.Series:
         """Historical monthly return series used by Monte Carlo parameter estimation."""

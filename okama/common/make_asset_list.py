@@ -108,6 +108,18 @@ class ListMaker(ABC):
         self._assets_dividends_ts: pd.DataFrame = pd.DataFrame(dtype=float)
         self._member_history_revisions: tuple[tuple[str, int], ...] = self._current_member_revisions()
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        migrated = dict(state)
+        for old_name, new_name in (
+            ("currencies", "_currencies"),
+            ("pl", "_pl"),
+            ("period_length", "_period_length"),
+            ("inflation_ts", "_inflation_ts"),
+        ):
+            if old_name in migrated and new_name not in migrated:
+                migrated[new_name] = migrated.pop(old_name)
+        self.__dict__.update(migrated)
+
     def _current_member_revisions(
         self,
         _visited: set[int] | None = None,

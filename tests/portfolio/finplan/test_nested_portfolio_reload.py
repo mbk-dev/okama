@@ -516,3 +516,55 @@ def test_inferred_rates_match_fresh_portfolio_when_reload_shortens_window_below_
     assert outer.dcf.discount_rate == pytest.approx(ok.settings.DEFAULT_DISCOUNT_RATE)
     assert pd.isna(outer.dcf.cashflow_parameters.indexation)
     assert pd.isna(fresh.dcf.cashflow_parameters.indexation)
+
+
+def test_legacy_pre_pr_pickles_migrate_renamed_property_backing_attributes(
+    equity_portfolio: ok.Portfolio,
+    _finplan_offline_assets: dict[str, pd.PeriodIndex],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_offline_inflation(monkeypatch, _finplan_offline_assets["index"])
+    al_infl = ok.AssetList(["EQ1.US", "EQ2.US"], ccy="USD", inflation=True)
+    al_no_infl = ok.AssetList(["EQ1.US", "EQ2.US"], ccy="USD", inflation=False)
+    pf = ok.Portfolio([equity_portfolio, "EQ3.US"], ccy="USD", inflation=True, symbol="legacy.PF")
+    mc = pf.dcf.mc
+
+    def _simulate_legacy_unpickle(obj: Any, renames: tuple[tuple[str, str], ...], drop_keys: tuple[str, ...] = ()) -> Any:
+        legacy_state = dict(obj.__dict__)
+        for old_name, new_name in renames:
+            if new_name in legacy_state:
+                legacy_state[old_name] = legacy_state.pop(new_name)
+        for key in drop_keys:
+            legacy_state.pop(key, None)
+        restored = type(obj).__new__(type(obj))
+        restored.__setstate__(legacy_state)
+        return restored
+
+    list_renames = (
+        ("currencies", "_currencies"),
+        ("pl", "_pl"),
+        ("period_length", "_period_length"),
+        ("inflation_ts", "_inflation_ts"),
+    )
+    restored_al_infl = _simulate_legacy_unpickle(al_infl, list_renames, drop_keys=("_member_history_revisions",))
+    assert restored_al_infl.currencies == al_infl.currencies
+    assert restored_al_infl.pl == al_infl.pl
+    assert restored_al_infl.period_length == al_infl.period_length
+    pd.testing.assert_series_equal(restored_al_infl.inflation_ts, al_infl.inflation_ts)
+
+    restored_al_no_infl = _simulate_legacy_unpickle(al_no_infl, list_renames, drop_keys=("_member_history_revisions",))
+    assert restored_al_no_infl.currencies == al_no_infl.currencies
+    assert restored_al_no_infl.pl == al_no_infl.pl
+    assert restored_al_no_infl.period_length == al_no_infl.period_length
+    with pytest.raises(AttributeError, match="inflation_ts"):
+        _ = restored_al_no_infl.inflation_ts
+
+    restored_mc = _simulate_legacy_unpickle(mc, (("ror", "_ror"),))
+    pd.testing.assert_series_equal(restored_mc.ror, mc.ror)
+    assert "_inflation_ts" in restored_al_infl.__dict__
+    assert "inflation_ts" not in restored_al_infl.__dict__
+    # Re-pickling migrated instances round-trips cleanly.
+    roundtripped = pickle.loads(pickle.dumps(restored_al_no_infl))
+    assert roundtripped.currencies == al_no_infl.currencies
+    assert roundtripped.pl == al_no_infl.pl
+    assert roundtripped.period_length == al_no_infl.period_length
