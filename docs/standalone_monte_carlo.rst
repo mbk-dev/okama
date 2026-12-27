@@ -100,8 +100,14 @@ through either DCF. The start month stays fixed.
     drawdown.set_mc_parameters("t", (4, 0.005, 0.03), period=1, mc_number=3, seed=42)
     assert drawdown.mc is saving.mc is mc
 
+To give just one scenario a different set of paths, assign a new standalone
+simulation to ``drawdown.mc``. The saving scenario keeps using the original
+simulation. A portfolio-backed DCF can only use its own simulation.
+
 Cash flows are positive for deposits and negative for withdrawals. The default
-strategy starts with 1,000 and has no scheduled payments. These examples
+strategy starts with 1,000 and has no scheduled payments.
+``VanguardDynamicSpending`` and ``CutWithdrawalsIfDrawdown`` only allow
+withdrawals or zero for the regular payment. These examples
 assume 1,000 at the start of 2027, zero returns, zero indexation and zero
 discounting unless a row specifies a different assumption.
 
@@ -129,8 +135,12 @@ discounting unless a row specifies a different assumption.
      - A 25% January loss reduces the payments to 6 and leaves 678.
        A flat path still ends at 880.
 
+Edit ``time_series_dic`` or ``crash_threshold_reduction`` in place to change a
+schedule. The next Monte Carlo calculation uses the updated values.
 Dated payments outside the simulated months stay on the schedule and take
-effect when the horizon includes them. Numeric ``indexation`` and ``discount_rate``
+effect when the horizon includes them.
+
+Numeric ``indexation`` and ``discount_rate``
 are annual effective rates. Without a portfolio, omitted rates use
 ``ok.settings.DEFAULT_DISCOUNT_RATE``. Set them explicitly to zero to turn
 off indexation and discounting. Use ``discounting="fv"`` for future values

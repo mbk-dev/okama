@@ -82,11 +82,6 @@ class PortfolioDCF:
             raise ValueError("Provide exactly one of parent or mc.")
         if parent is not None and not isinstance(parent, core.Portfolio):
             raise TypeError("parent must be a Portfolio. Pass a standalone MonteCarlo as mc=mc.")
-        if mc is not None:
-            if not isinstance(mc, mc_module.MonteCarlo):
-                raise TypeError("mc must be a MonteCarlo instance.")
-            if mc.parent is not None:
-                raise ValueError("mc must be a standalone MonteCarlo without a portfolio.")
         self.parent = parent
         self.discount_rate = discount_rate
         self._wealth_index_fv = pd.DataFrame(dtype=float)
@@ -96,6 +91,23 @@ class PortfolioDCF:
         self._mc_results_state: tuple | None = None
         self.mc = mc if mc is not None else mc_module.MonteCarlo(self)
         self._cashflow_parameters: cf.CashFlow | None = cf.IndexationStrategy(parent=parent)
+
+    @property
+    def mc(self) -> mc_module.MonteCarlo:
+        """Simulation for this DCF. Replacing a standalone source affects only this scenario."""
+        return self._mc
+
+    @mc.setter
+    def mc(self, value: mc_module.MonteCarlo) -> None:
+        if not isinstance(value, mc_module.MonteCarlo):
+            raise TypeError("mc must be a MonteCarlo instance.")
+        if self.parent is None and value.parent is not None:
+            raise ValueError("mc must be a standalone MonteCarlo without a portfolio.")
+        if self.parent is not None and value.parent is not self:
+            raise ValueError("A portfolio DCF requires its own MonteCarlo instance.")
+        self._mc = value
+        # Two simulations can have the same revision but different paths.
+        self._mc_results_state = None
 
     def __repr__(self) -> str:
         dic = {
@@ -577,6 +589,8 @@ class PortfolioDCF:
             cf.VanguardDynamicSpending,
             cf.CutWithdrawalsIfDrawdown,
         )
+        if type(parameters) in supported:
+            parameters._refresh_schedules()
         version = self.mc._returns_state()
         state = None
         if version is not None and type(parameters) in supported:

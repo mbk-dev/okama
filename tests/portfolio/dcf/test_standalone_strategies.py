@@ -120,3 +120,22 @@ def test_public_strategy_parity(
     pd.testing.assert_frame_equal(flows, expected_flows)
     np.testing.assert_allclose(flows.iloc[:, 0], payments)
     assert wealth.iloc[-1, 0] == pytest.approx(closing)
+
+
+@pytest.mark.parametrize(
+    ("strategy_type", "options", "message"),
+    [
+        (ok.VanguardDynamicSpending, {"percentage": 0.10}, "withdrawals"),
+        (ok.CutWithdrawalsIfDrawdown, {"amount": 10, "frequency": "month"}, "negative"),
+        (ok.CutWithdrawalsIfDrawdown, {"amount": -1_001}, "initial investment"),
+        (ok.CutWithdrawalsIfDrawdown, {"crash_threshold_reduction": [(0.2, 1.5)]}, "crash_threshold_reduction"),
+        (ok.CutWithdrawalsIfDrawdown, {"crash_threshold_reduction": [(0.0, 0.5)]}, "crash_threshold_reduction"),
+        (ok.PercentageStrategy, {"percentage": -1.1}, "100%"),
+        (ok.IndexationStrategy, {"frequency": "week"}, "frequency"),
+    ],
+)
+def test_standalone_constructor_enforces_strategy_limits(
+    strategy_type: type[ok.CashFlow], options: dict, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        strategy_type(**options)

@@ -38,10 +38,12 @@ class CashFlow:
         time_series_discounted_values: bool = False,
     ) -> None:
         self.parent = parent
-        self._frequency = frequency
+        if parent is None:
+            self.frequency = frequency
+        else:
+            self._frequency = frequency
+            self._pandas_frequency = settings.frequency_mapping.get(self.frequency)
         self._initial_investment = initial_investment
-        self._pandas_frequency = settings.frequency_mapping.get(self.frequency)
-        self.time_series = pd.Series(dtype=float)
         self.time_series_dic = {} if time_series_dic is None else time_series_dic
         self.time_series_discounted_values = time_series_discounted_values
 
@@ -66,7 +68,7 @@ class CashFlow:
         return self._frequency
 
     @frequency.setter
-    def frequency(self, frequency):
+    def frequency(self, frequency: str | None) -> None:
         if frequency in settings.frequency_mapping.keys():
             self._clear_cf_cache()
             self._frequency = frequency
@@ -149,14 +151,16 @@ class CashFlow:
 
     extra_cashflow_ts = time_series_dic
 
-    def _make_series_from_dic(self):
-        """
-        Create cash flow time series in form of Pandas.Series.
-        """
-        self.time_series = pd.Series(self._time_series_dic, dtype=float)
-        self.time_series.index = pd.to_datetime(self.time_series.index).to_period("M")
-        self.time_series = self.time_series.sort_index()
-        self.time_series.name = "cashflow_ts"
+    def _make_series_from_dic(self) -> None:
+        payments = pd.Series(self._time_series_dic, dtype=float, name="cashflow_ts")
+        payments.index = pd.to_datetime(payments.index).to_period("M")
+        self.time_series = payments.sort_index()
+        self._applied_payments = self._time_series_dic.copy()
+
+    def _refresh_schedules(self) -> None:
+        """Rebuild only after dictionary edits so direct Series edits survive."""
+        if self._time_series_dic != self._applied_payments:
+            self._make_series_from_dic()
 
     def _set_indexation(self, indexation: str | float | None) -> None:
         if indexation is None or indexation == "inflation":
@@ -241,7 +245,10 @@ class IndexationStrategy(CashFlow):
             time_series_discounted_values=time_series_discounted_values,
         )
         self.portfolio = self.parent
-        self._amount = amount
+        if parent is None:
+            self.amount = amount
+        else:
+            self._amount = amount
         self.indexation = indexation
 
     def __repr__(self) -> str:
@@ -351,7 +358,10 @@ class PercentageStrategy(CashFlow):
             time_series_discounted_values=time_series_discounted_values,
         )
         self.portfolio = self.parent
-        self._percentage = percentage
+        if parent is None:
+            self.percentage = percentage
+        else:
+            self._percentage = percentage
 
     def __repr__(self) -> str:
         dic = {
@@ -879,8 +889,7 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         self.portfolio = self.parent
         if crash_threshold_reduction is None:
             crash_threshold_reduction = [(0.20, 0.40), (0.50, 1)]
-        self._crash_threshold_reduction = crash_threshold_reduction
-        self._crash_threshold_reduction_series = self.make_series_from_list(self.crash_threshold_reduction)
+        self.crash_threshold_reduction = crash_threshold_reduction
 
     def __repr__(self) -> str:
         dic = {
@@ -921,13 +930,13 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         self._amount = amount
 
     @property
-    def crash_threshold_reduction(self):
+    def crash_threshold_reduction(self) -> list[tuple[float, float]]:
         """
         List of tuples (threshold, reduction_coefficient) that define how much withdrawals are reduced
         based on the portfolio drawdown depth.
 
-        Example
-        -------
+        Examples
+        --------
         >>> pf = ok.Portfolio(["SPY.US", "BND.US"], weights=[0.6, 0.4], ccy="USD")
         >>> strategy = ok.CutWithdrawalsIfDrawdown(parent=pf)
         >>> strategy.crash_threshold_reduction = [(0.05, 0.20), (0.10, 0.40), (0.20, 0.50), (0.30, 1.0)]
@@ -940,17 +949,25 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         return self._crash_threshold_reduction
 
     @crash_threshold_reduction.setter
-    def crash_threshold_reduction(self, value):
-        self._clear_cf_cache()
-        self._crash_threshold_reduction_series = self.make_series_from_list(value)
-        for threshold, reduction in self._crash_threshold_reduction_series.items():
+    def crash_threshold_reduction(self, value: list[tuple[float, float]]) -> None:
+        rules = self.make_series_from_list(value)
+        for threshold, reduction in rules.items():
             validators.validate_real("threshold", threshold)
             validators.validate_real("reduction", reduction)
-            if abs(threshold) >= 1 or threshold == 0:
+            if not 0 < threshold < 1:
                 raise ValueError("crash_threshold_reduction first values (threshold) must be in the interval (0, 1).")
-            if abs(reduction) > 1:
+            if not 0 <= reduction <= 1:
                 raise ValueError("crash_threshold_reduction second values (reductiuon) must be in the interval [0, 1].")
+        self._clear_cf_cache()
+        self._crash_threshold_reduction_series = rules
         self._crash_threshold_reduction = value
+        self._applied_rules = tuple(value)
+
+    def _refresh_schedules(self) -> None:
+        super()._refresh_schedules()
+        rules = self.crash_threshold_reduction
+        if tuple(rules) != self._applied_rules:
+            self.crash_threshold_reduction = rules
 
     def _calculate_withdrawal_size(self, drawdown: float, withdrawal_without_drawdowns: float) -> float:
         """

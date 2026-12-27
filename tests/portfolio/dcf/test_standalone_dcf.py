@@ -276,3 +276,66 @@ def test_standalone_preserves_unbounded_draws(flat_mc: ok.MonteCarlo) -> None:
     assert dcf.monte_carlo_wealth().iloc[1, 0] == -250
     assert dcf.monte_carlo_wealth(include_negative_values=False).iloc[1, 0] == 0
     assert flat_mc.percentile_distribution_cagr([0])[0] == -1.25
+
+
+def test_replacing_mc_refreshes_only_the_recipient(flat_mc: ok.MonteCarlo) -> None:
+    a, b = _monthly(flat_mc, 0), _monthly(flat_mc, 10)
+    assert a.monte_carlo_wealth().iloc[-1, 0] == 1_000
+    before = b.monte_carlo_wealth()
+    a.mc = ok.MonteCarlo(distribution_parameters=(0.01, 0.0), period=1, start="2028-01", mc_number=2)
+    wealth = a.monte_carlo_wealth()
+    np.testing.assert_allclose(wealth.iloc[-1], 1_000 * 1.01**12)
+    pd.testing.assert_index_equal(a.monte_carlo_cash_flow("fv").index, a.mc.monte_carlo_returns_ts.index)
+    pd.testing.assert_frame_equal(b.monte_carlo_wealth(), before)
+    assert b.mc is flat_mc
+
+
+def test_mc_replacement_cannot_cross_portfolio_boundaries(flat_mc: ok.MonteCarlo, synthetic_env: dict) -> None:
+    standalone = ok.PortfolioDCF(mc=flat_mc)
+    historical = ok.Portfolio(["A.US"], inflation=False).dcf
+    attached = historical.mc
+    with pytest.raises(ValueError, match="standalone"):
+        standalone.mc = attached
+    with pytest.raises(ValueError, match="portfolio"):
+        historical.mc = flat_mc
+    assert standalone.mc is flat_mc
+    assert historical.mc is attached
+
+
+def test_in_place_schedule_edits_refresh_both_outputs(flat_mc: ok.MonteCarlo) -> None:
+    dcf = ok.PortfolioDCF(mc=flat_mc, discount_rate=0)
+    strategy = ok.TimeSeriesStrategy(initial_investment=1_000)
+    dcf.cashflow_parameters = strategy
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_000
+    strategy.time_series_dic["2027-03"] = 100
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_100
+    assert dcf.monte_carlo_cash_flow("fv").iloc[2, 0] == 100
+    strategy.time_series.loc["2027-03"] = -50
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 950
+    strategy.extra_cashflow_ts.clear()
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_000
+
+
+def test_invalid_drawdown_rule_preserves_payments(flat_mc: ok.MonteCarlo) -> None:
+    flat_mc.monte_carlo_returns_ts.iloc[0, 0] = -0.25
+    dcf = ok.PortfolioDCF(mc=flat_mc, discount_rate=0)
+    strategy = ok.CutWithdrawalsIfDrawdown(
+        amount=-10, indexation=0, frequency="month", crash_threshold_reduction=[(0.20, 0.40)]
+    )
+    dcf.cashflow_parameters = strategy
+    before = dcf.monte_carlo_cash_flow("fv")
+    assert before.iloc[0].tolist() == [-6, -10]
+    with pytest.raises(ValueError, match="crash_threshold_reduction"):
+        strategy.crash_threshold_reduction = [(0.20, 1.50)]
+    assert strategy.crash_threshold_reduction == [(0.20, 0.40)]
+    pd.testing.assert_frame_equal(dcf.monte_carlo_cash_flow("fv"), before)
+
+
+def test_in_place_drawdown_rule_edits_refresh_payments(flat_mc: ok.MonteCarlo) -> None:
+    flat_mc.monte_carlo_returns_ts.iloc[0, 0] = -0.25
+    dcf = ok.PortfolioDCF(mc=flat_mc, discount_rate=0)
+    strategy = ok.CutWithdrawalsIfDrawdown(amount=-10, indexation=0, frequency="month")
+    dcf.cashflow_parameters = strategy
+    assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-6, -10]
+    strategy.crash_threshold_reduction[0] = (0.20, 0.50)
+    assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-5, -10]
