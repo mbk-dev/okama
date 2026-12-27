@@ -1,5 +1,9 @@
 """Standalone DCF ownership, draw reuse and result freshness."""
 
+from collections.abc import Callable
+
+import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 import pytest
 from pytest_mock import MockerFixture
@@ -153,3 +157,76 @@ def test_same_shape_redraw_refreshes_both_consumers(flat_mc: ok.MonteCarlo) -> N
     assert flat_mc.percentile_distribution_cagr([50])[50] == pytest.approx(1.01**12 - 1)
     for dcf, before in zip((first, second), previous, strict=True):
         assert (dcf.monte_carlo_wealth().iloc[-1] > before.iloc[-1]).all()
+
+
+@pytest.mark.parametrize(("amount", "years"), [(-10, 1.0), (-1_000, 0.1)])
+def test_standalone_survival_uses_opening_month(flat_mc: ok.MonteCarlo, amount: int, years: float) -> None:
+    dcf = _monthly(flat_mc, amount)
+    assert dcf.monte_carlo_survival_period().tolist() == [years, years]
+
+
+def test_standalone_irr_uses_funded_cashflows(flat_mc: ok.MonteCarlo) -> None:
+    dcf = _monthly(flat_mc, -10)
+    wealth = dcf.monte_carlo_wealth()
+    assert dcf.initial_investment_fv == 1_000
+    assert wealth.index[[0, -1]].astype(str).tolist() == ["2026-12", "2027-12"]
+    assert (wealth.iloc[-1] == 880).all()
+    np.testing.assert_allclose(dcf.monte_carlo_irr(), 0.0, atol=1e-10)
+
+
+def test_depletion_preserves_raw_and_masked_views(flat_mc: ok.MonteCarlo) -> None:
+    dcf = _monthly(flat_mc, -300)
+    assert dcf.monte_carlo_wealth().iloc[4, 0] == -200
+    assert (dcf.monte_carlo_wealth(include_negative_values=False).iloc[4:] == 0).all().all()
+    assert dcf.monte_carlo_cash_flow("fv", remove_if_wealth_index_negative=False).iloc[3, 0] == -300
+    assert dcf.monte_carlo_cash_flow("fv").iloc[3, 0] == 0
+    np.testing.assert_allclose(dcf.monte_carlo_irr(), 0.0, atol=1e-10)
+
+
+def test_dated_flows_follow_the_horizon(flat_mc: ok.MonteCarlo) -> None:
+    dcf = ok.PortfolioDCF(mc=flat_mc, discount_rate=0)
+    strategy = ok.TimeSeriesStrategy(initial_investment=1_000, time_series_dic={"2028-01": 50})
+    dcf.cashflow_parameters = strategy
+    for period, expected in [(1, 1000), (2, 1050), (1, 1000)]:
+        flat_mc.period = period
+        assert (dcf.monte_carlo_wealth().iloc[-1] == expected).all()
+    assert strategy.time_series_dic == {"2028-01": 50}
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda dcf: dcf.wealth_index("fv"),
+        lambda dcf: dcf.cash_flow_ts("fv"),
+        lambda dcf: dcf.irr(),
+        lambda dcf: dcf.wealth_index_fv_with_assets,
+        lambda dcf: dcf.survival_date_hist(),
+        lambda dcf: dcf.survival_period_hist(),
+        lambda dcf: dcf.initial_investment_pv,
+        lambda dcf: dcf.plot_forecast_monte_carlo(backtest=True),
+    ],
+)
+def test_standalone_dcf_requires_history(
+    flat_mc: ok.MonteCarlo, operation: Callable[[ok.PortfolioDCF], object]
+) -> None:
+    dcf = _monthly(flat_mc, -10)
+    before = plt.get_fignums()
+    with pytest.raises(ValueError, match="histor"):
+        operation(dcf)
+    assert plt.get_fignums() == before
+
+
+def test_standalone_forecast_plot_uses_simulated_wealth(flat_mc: ok.MonteCarlo) -> None:
+    dcf = _monthly(flat_mc, -10)
+    ax = dcf.plot_forecast_monte_carlo(backtest=False)
+    try:
+        assert len(ax.lines) == flat_mc.mc_number
+        assert ax.lines[0].get_ydata()[-1] == 880
+    finally:
+        plt.close(ax.figure)
+
+
+def test_standalone_survival_applies_threshold_per_path(flat_mc: ok.MonteCarlo) -> None:
+    flat_mc.monte_carlo_returns_ts.iloc[0, 0] = -0.55
+    dcf = _monthly(flat_mc, -100)
+    assert dcf.monte_carlo_survival_period(threshold=0.4).tolist() == [0.1, 0.5]

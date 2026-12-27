@@ -187,6 +187,11 @@ class PortfolioDCF:
         self.mc.mc_number = mc_number
         self.mc.seed = seed
 
+    def _require_portfolio(self) -> core.Portfolio:
+        if self.parent is None:
+            raise ValueError("This operation requires a portfolio with historical data.")
+        return self.parent
+
     def wealth_index(
         self, discounting: Literal["fv", "pv"], include_negative_values: bool = False
     ) -> pd.Series | pd.DataFrame:
@@ -231,23 +236,24 @@ class PortfolioDCF:
         >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
         >>> plt.show()
         """
+        portfolio = self._require_portfolio()
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
         if self._wealth_index_fv.empty:
-            df = self.parent._add_inflation()
-            infl_symbol = self.parent.inflation if hasattr(self.parent, "inflation") else None
+            df = portfolio._add_inflation()
+            infl_symbol = getattr(portfolio, "inflation", None)
             df = dcf_calculations.get_wealth_indexes_fv_with_cashflow(
                 ror=df,
-                portfolio_symbol=self.parent.symbol,
+                portfolio_symbol=portfolio.symbol,
                 inflation_symbol=infl_symbol,
                 cashflow_parameters=self.cashflow_parameters,
                 task="backtest",
             )
-            self._wealth_index_fv = self.parent._make_df_if_series(df)
+            self._wealth_index_fv = portfolio._make_df_if_series(df)
         wealth_index_fv = self._wealth_index_fv.copy()
         if not include_negative_values:
-            wealth_index_fv_s = dcf_calculations.remove_negative_values(self._wealth_index_fv[self.parent.name])
-            wealth_index_fv[self.parent.name] = wealth_index_fv_s.fillna(0)
+            wealth_index_fv_s = dcf_calculations.remove_negative_values(self._wealth_index_fv[portfolio.name])
+            wealth_index_fv[portfolio.name] = wealth_index_fv_s.fillna(0)
         if discounting.lower() == "fv":
             return wealth_index_fv
         elif discounting.lower() == "pv":
@@ -290,20 +296,20 @@ class PortfolioDCF:
         >>> pf.dcf.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=True).plot()
         >>> plt.show()
         """
+        portfolio = self._require_portfolio()
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
         if self._cash_flow_fv.empty:
-            df = self.parent.ror
             self._cash_flow_fv = dcf_calculations.get_cash_flow_fv(
-                ror=df,
-                portfolio_symbol=self.parent.symbol,
+                ror=portfolio.ror,
+                portfolio_symbol=portfolio.symbol,
                 cashflow_parameters=self.cashflow_parameters,
                 task="backtest",
             )
         cash_flow_fv = self._cash_flow_fv.copy()
         if remove_if_wealth_index_negative:
             wealth_index = self.wealth_index(discounting="fv", include_negative_values=False)
-            condition = wealth_index[self.parent.name] == 0
+            condition = wealth_index[portfolio.name] == 0
             cash_flow_fv[condition] = 0
         if discounting.lower() == "fv":
             return cash_flow_fv
@@ -393,7 +399,8 @@ class PortfolioDCF:
         >>> pf.dcf.wealth_index_fv_with_assets.plot()
         >>> plt.show()
         """
-        ls = [self.parent.ror, self.parent.assets_ror]
+        portfolio = self._require_portfolio()
+        ls = [portfolio.ror, portfolio.assets_ror]
         ror_df = pd.concat(ls, axis=1, join="inner")
         wealth_df = dcf_calculations.get_historical_wealth_with_assets(
             ror_df, self.cashflow_parameters, self.discount_rate
@@ -404,9 +411,9 @@ class PortfolioDCF:
                 axis=0,
                 args=(None, None, self.cashflow_parameters, "backtest"),
             )
-        if hasattr(self.parent, "inflation"):
+        if hasattr(portfolio, "inflation"):
             inflation_wi = helpers.Frame.get_wealth_indexes(
-                ror=self.parent.inflation_ts, initial_amount=self.cashflow_parameters.initial_investment
+                ror=portfolio.inflation_ts, initial_amount=self.cashflow_parameters.initial_investment
             )
             wealth_df = pd.concat([wealth_df, inflation_wi], axis=1, join="inner")
         return wealth_df
@@ -504,11 +511,10 @@ class PortfolioDCF:
         >>> pf.dcf.initial_investment_pv
         6574.643143611553
         """
+        portfolio = self._require_portfolio()
         if hasattr(self.cashflow_parameters, "initial_investment"):
             monthly_discount_rate = (1 + self.discount_rate) ** (1 / settings._MONTHS_PER_YEAR) - 1
-            return (
-                self.cashflow_parameters.initial_investment / (1.0 + monthly_discount_rate) ** self.parent.ror.shape[0]
-            )
+            return self.cashflow_parameters.initial_investment / (1.0 + monthly_discount_rate) ** portfolio.ror.shape[0]
         else:
             return None
 
@@ -812,10 +818,10 @@ class PortfolioDCF:
 
     def monte_carlo_survival_period(self, threshold: float = 0) -> pd.Series:
         """
-        Generate a survival period distribution for a portfolio with cash flows by Monte Carlo simulation.
+        Return years of survival for each simulated path, rounded to one decimal.
 
-        Analyzing the result, finding "min", "max" and percentiles it's possible to see for how long
-        will last the investment strategy - possible longevity period.
+        Standalone forecasts start at the opening balance, one month before
+        the first return. Portfolio forecasts start at the last historical date.
 
         Parameters
         ----------
@@ -857,7 +863,7 @@ class PortfolioDCF:
         """
         s2 = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
         dates: pd.Series = helpers.Frame.get_survival_date(s2, self.discount_rate, threshold)
-        first_date = self.parent.last_date
+        first_date = self.parent.last_date if self.parent is not None else s2.index[0].to_timestamp(freq="M")
         if (
             not dates.empty
             and not dates.isna().any()
