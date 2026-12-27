@@ -74,6 +74,8 @@ class FinPlanStage:
             cashflow_parameters = cf.IndexationStrategy(parent=portfolio)
         elif not isinstance(cashflow_parameters, cf.CashFlow):
             raise TypeError("cashflow_parameters must be a CashFlow instance or None.")
+        elif cashflow_parameters.parent is None:
+            raise ValueError("cashflow_parameters must be built on the stage portfolio, got a standalone strategy.")
         elif cashflow_parameters.parent is not portfolio:
             raise ValueError(
                 "cashflow_parameters must be built on the stage portfolio: its 'parent' is "

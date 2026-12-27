@@ -124,19 +124,14 @@ class PortfolioDCF:
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
-        """
-        Return the cash flow strategy parameters.
-
-        Returns
-        -------
-        CashFlow or None
-            The cash flow strategy parameters (CashFlow instance) or None if not defined.
-        """
+        """Cash-flow strategy for this DCF. Assign None to clear the strategy."""
         return self._cashflow_parameters
 
     @cashflow_parameters.setter
-    def cashflow_parameters(self, cashflow_parameters: cf.CashFlow | None):
+    def cashflow_parameters(self, cashflow_parameters: cf.CashFlow | None) -> None:
         if isinstance(cashflow_parameters, cf.CashFlow):
+            if self.parent is not None and cashflow_parameters.parent is None:
+                raise ValueError("A portfolio DCF requires a strategy built with a portfolio.")
             self._cashflow_parameters = cashflow_parameters
             self.cashflow_parameters._clear_cf_cache()
         elif cashflow_parameters is None:
@@ -591,6 +586,8 @@ class PortfolioDCF:
             cf.VanguardDynamicSpending,
             cf.CutWithdrawalsIfDrawdown,
         )
+        if type(parameters) in supported:
+            parameters._refresh_schedules()
         version = self.mc._returns_state()
         state = None
         if version is not None and type(parameters) in supported:
