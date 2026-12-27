@@ -1,5 +1,8 @@
 """Standalone Monte Carlo inputs and paths, independent of asset fixtures."""
 
+from collections.abc import Callable
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
@@ -99,3 +102,89 @@ def test_resolver_cannot_infer_missing_location_without_history() -> None:
 def test_simulation_error_includes_valid_lower_bound(field: str, minimum: int) -> None:
     with pytest.raises(ValueError, match=rf"{field}.*at least {minimum}"):
         ok.MonteCarlo(distribution_parameters=(0.0, 0.0), **{field: minimum - 1})
+
+
+def test_unseeded_draw_survives_rejected_edit() -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03))
+    first = mc.monte_carlo_returns_ts
+    median = mc.percentile_distribution_cagr([50])
+    with pytest.raises(ValueError, match="parameters"):
+        mc.distribution_parameters = (None, 0.02)
+    assert mc.monte_carlo_returns_ts is first
+    assert mc.percentile_distribution_cagr([50]) == median
+    assert mc.distribution_parameters == (0.005, 0.03)
+
+
+def test_family_edit_preserves_draw() -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03))
+    first = mc.monte_carlo_returns_ts
+    with pytest.raises(ValueError, match="distribution"):
+        mc.distribution = "t"
+    assert mc.distribution == "norm"
+    assert mc.distribution_parameters == (0.005, 0.03)
+    assert mc.monte_carlo_returns_ts is first
+
+
+def test_standalone_cagr_refreshes_after_edit() -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03))
+    mc.percentile_distribution_cagr([50])
+    mc.distribution_parameters = (0.0, 0.0)
+    assert mc.percentile_distribution_cagr([5, 50, 95]) == {5: 0.0, 50: 0.0, 95: 0.0}
+    assert mc.percentile_inverse_cagr(0.01) == 100
+
+
+def test_seeded_standalone_percentiles_repeat() -> None:
+    def draw() -> ok.MonteCarlo:
+        return ok.MonteCarlo(distribution_parameters=(0.005, 0.03), seed=42, start="2027-01")
+
+    a, b = draw(), draw()
+    pd.testing.assert_frame_equal(a.monte_carlo_returns_ts, b.monte_carlo_returns_ts, check_exact=True)
+    assert a.percentile_distribution_cagr([5, 50, 95]) == b.percentile_distribution_cagr([5, 50, 95])
+
+
+@pytest.mark.parametrize(("field", "value"), [("period", 2), ("mc_number", 7), ("seed", 0)])
+def test_standalone_draw_uses_new_settings(field: str, value: int) -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), period=1, mc_number=3, seed=42)
+    before = mc.monte_carlo_returns_ts
+    setattr(mc, field, value)
+    assert mc.monte_carlo_returns_ts is not before
+    expected = np.random.default_rng(mc.seed).normal(0.005, 0.03, (12 * mc.period, mc.mc_number))
+    np.testing.assert_array_equal(mc.monte_carlo_returns_ts, expected)
+
+
+@pytest.mark.parametrize(("field", "invalid"), [("period", 0), ("mc_number", -1), ("seed", True)])
+def test_bad_count_preserves_draw(field: str, invalid: int) -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03))
+    first = mc.monte_carlo_returns_ts
+    with pytest.raises((ValueError, TypeError), match=field):
+        setattr(mc, field, invalid)
+    assert mc.monte_carlo_returns_ts is first
+
+
+def test_standalone_repr() -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), start="2027-01")
+    assert "2027-01" in repr(mc)
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        lambda mc: mc.backtesting_error(),
+        lambda mc: mc.optimize_df_for_students(5),
+        lambda mc: mc.skewness,
+        lambda mc: mc.skewness_rolling(),
+        lambda mc: mc.kurtosis,
+        lambda mc: mc.kurtosis_rolling(),
+        lambda mc: mc.jarque_bera,
+        lambda mc: mc.kstest,
+        lambda mc: mc.kstest_for_all_distributions,
+        lambda mc: mc.plot_qq(),
+        lambda mc: mc.plot_hist_fit(),
+    ],
+)
+def test_history_operations_require_history(operation: Callable[[ok.MonteCarlo], object]) -> None:
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03))
+    before = plt.get_fignums()
+    with pytest.raises(ValueError, match="histor"):
+        operation(mc)
+    assert plt.get_fignums() == before

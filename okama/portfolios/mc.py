@@ -245,21 +245,15 @@ class MonteCarlo:
             custom_min_message=f"{name} must be at least {minimum}.",
         )
 
-    def __repr__(self):
-        """
-        Representation of the MonteCarlo configuration.
-
-        Returns
-        -------
-        str
-            A stringified pandas Series containing key Monte Carlo settings such as
-            distribution type, parameters (raw and processed), forecast period, and
-            number of scenarios.
-        """
-        # Limit precision of resolved distribution parameters to two decimals for representation purposes
+    def __repr__(self) -> str:
+        source = (
+            {"First return month": self._start}
+            if self.parent is None
+            else {"Portfolio symbol": self.parent.parent.symbol}
+        )
         resolved_params = tuple(round(p, 2) for p in self.get_parameters_for_distribution())
         dic = {
-            "Portfolio symbol": self.parent.parent.symbol,
+            **source,
             "Monte Carlo distribution": self.distribution,
             "Distribution parameters": self.distribution_parameters,
             "Distribution parameters after resolving": resolved_params,
@@ -270,83 +264,53 @@ class MonteCarlo:
 
     @property
     def distribution(self) -> str:
-        """
-        Distribution used to generate random monthly rates of return.
-
-        Allowed values:
-
-        - 'norm' : Normal distribution.
-        - 'lognorm' : Lognormal distribution.
-        - 't' : Student's t-distribution.
-
-        Returns
-        -------
-        str
-        """
+        """Monthly return distribution, one of ``norm``, ``lognorm`` and ``t``."""
         return self._distribution
 
     @distribution.setter
-    def distribution(self, distribution):
+    def distribution(self, distribution: str) -> None:
         validators.validate_distribution(distribution)
+        if self.parent is None and distribution != self.distribution:
+            raise ValueError(
+                "To change the standalone distribution, supply all parameters via "
+                "PortfolioDCF.set_mc_parameters() or create a new MonteCarlo."
+            )
         self._clear_cf_cache()
         self._distribution = distribution
 
     @property
-    def distribution_parameters(self) -> tuple:
-        """
-        Distribution parameters provided by the user for the selected distribution.
-
-        The expected tuple structure depends on the current distribution:
-        - 'norm' : (mu, sigma)
-        - 'lognorm' : (shape, loc, scale)
-        - 't' : (df, loc, scale)
-
-        Any element can be `None` to indicate it should be inferred from historical returns.
-
-        Returns
-        -------
-        tuple or None
-            Raw distribution parameters as configured. May contain `None` values.
-        """
+    def distribution_parameters(self) -> tuple | None:
+        """Monthly distribution parameters. Missing values require portfolio history."""
         return self._distribution_parameters
 
     @distribution_parameters.setter
-    def distribution_parameters(self, parameters):
-        validators.validate_distribution_parameters(self.distribution, parameters)
+    def distribution_parameters(self, parameters: tuple | None) -> None:
+        if self.parent is None:
+            parameters = validators.validate_standalone_parameters(self.distribution, parameters)
+        else:
+            validators.validate_distribution_parameters(self.distribution, parameters)
         self._clear_cf_cache()
         self._distribution_parameters = parameters
 
     @property
     def period(self) -> int:
-        """
-        Forecast period in years for portfolio wealth index time series.
-
-        Returns
-        -------
-        int
-        """
+        """Forecast horizon in whole years."""
         return self._period
 
     @period.setter
-    def period(self, period):
-        validators.validate_integer("period", period)
+    def period(self, period: int) -> None:
+        self._validate_integer("period", period)
         self._clear_cf_cache()
         self._period = period
 
     @property
     def mc_number(self) -> int:
-        """
-        Number of random scenarios to generate with Monte Carlo simulation.
-
-        Returns
-        -------
-        int
-        """
+        """Number of simulated paths."""
         return self._mc_number
 
     @mc_number.setter
-    def mc_number(self, mc_number):
-        validators.validate_integer("mc_number", mc_number)
+    def mc_number(self, mc_number: int) -> None:
+        self._validate_integer("mc_number", mc_number)
         self._clear_cf_cache()
         self._mc_number = mc_number
 
@@ -367,17 +331,21 @@ class MonteCarlo:
         return self._seed
 
     @seed.setter
-    def seed(self, seed):
+    def seed(self, seed: int | None) -> None:
         if seed is not None:
-            validators.validate_integer("seed", seed)
+            self._validate_integer("seed", seed, minimum=0)
         self._clear_cf_cache()
         self._seed = seed
 
-    def _clear_cf_cache(self):
-        self.parent._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
-        self.parent._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
+    def _clear_cf_cache(self) -> None:
+        if self.parent is not None:
+            self.parent._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
+            self.parent._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
         self._returns_ts_cache = None
         self._returns_snapshot = None
+        self._returns_snapshot_index = None
+        self._returns_snapshot_columns = None
+        self._returns_snapshot_nan = False
         self._cagr_cache = None
         self._cagr_revision = None
 
@@ -409,6 +377,11 @@ class MonteCarlo:
             self._returns_revision += 1
         return self._returns_revision
 
+    def _require_history(self) -> pd.Series:
+        if self.ror is None:
+            raise ValueError("This operation requires historical portfolio returns.")
+        return self.ror
+
     def backtesting_error(self, var_level: int = 5) -> dict:
         """
         Calculate Backtesting Error as the difference between empirical and theoretical
@@ -435,12 +408,13 @@ class MonteCarlo:
                 Difference between empirical and theoretical Conditional
                 Value-at-Risk at the specified level.
         """
+        history = self._require_history()
         parameters = self.get_parameters_for_distribution()
         # Var CVaR
         var_theor = tails.var_theoretical(distr=self.distribution, alpha=var_level / 100, args=parameters)
         cvar_theor = tails.cvar_theoretical(distr=self.distribution, alpha=var_level / 100, args=parameters)
-        var_emp = -helpers.Frame.get_var_historic(ror=self.ror, level=var_level)
-        cvar_emp = -helpers.Frame.get_cvar_historic(ror=self.ror, level=var_level)
+        var_emp = -helpers.Frame.get_var_historic(ror=history, level=var_level)
+        cvar_emp = -helpers.Frame.get_cvar_historic(ror=history, level=var_level)
         delta_var = var_emp - var_theor
         delta_cvar = cvar_emp - cvar_theor
         # Arithmetic mean
@@ -453,7 +427,7 @@ class MonteCarlo:
                 mean_t = parameters[1]
             case _:
                 raise ValueError("Unknown distribution: " + self.distribution)
-        delta_arithmetic_mean = mean_t - self.ror.mean()
+        delta_arithmetic_mean = mean_t - history.mean()
         return {
             "delta_arithmetic_mean": float(delta_arithmetic_mean),
             "delta_var": float(delta_var),
@@ -486,9 +460,10 @@ class MonteCarlo:
         """
         if var_level not in range(1, 100):
             raise ValueError("var_level must be in [1, 99]")
+        history = self._require_history()
         _, loc, scale = self._get_params_for_t()
-        var_emp = -helpers.Frame.get_var_historic(ror=self.ror, level=var_level)
-        cvar_emp = -helpers.Frame.get_cvar_historic(ror=self.ror, level=var_level)
+        var_emp = -helpers.Frame.get_var_historic(ror=history, level=var_level)
+        cvar_emp = -helpers.Frame.get_cvar_historic(ror=history, level=var_level)
 
         def loss(df):
             var_theor = tails.var_t(alpha=var_level / 100, v=df, loc=loc, scale=scale)
@@ -699,7 +674,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.skewness.plot()
         >>> plt.show()
         """
-        return helpers.Frame.skewness(self.ror)
+        return helpers.Frame.skewness(self._require_history())
 
     def skewness_rolling(self, window: int = 60):
         """
@@ -743,7 +718,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.skewness_rolling(window=12 * 10).plot()
         >>> plt.show()
         """
-        return helpers.Frame.skewness_rolling(self.ror, window=window)
+        return helpers.Frame.skewness_rolling(self._require_history(), window=window)
 
     @property
     def kurtosis(self):
@@ -781,7 +756,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.kurtosis.plot()
         >>> plt.show()
         """
-        return helpers.Frame.kurtosis(self.ror)
+        return helpers.Frame.kurtosis(self._require_history())
 
     def kurtosis_rolling(self, window: int = 60):
         """
@@ -826,7 +801,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.kurtosis_rolling(window=12 * 10).plot()
         >>> plt.show()
         """
-        return helpers.Frame.kurtosis_rolling(self.ror, window=window)
+        return helpers.Frame.kurtosis_rolling(self._require_history(), window=window)
 
     @property
     def jarque_bera(self) -> dict[str, float]:
@@ -854,7 +829,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.jarque_bera
         {'statistic': 58.27670538027455, 'p-value': 2.2148949341271873e-13}
         """
-        return helpers.Frame.jarque_bera_series(self.ror)
+        return helpers.Frame.jarque_bera_series(self._require_history())
 
     @property
     def kstest(self) -> dict[str, float]:
@@ -889,7 +864,7 @@ class MonteCarlo:
         Kolmogorov-Smirnov test shows that GLD rate of return time series fits lognormal distribution
         better than normal one.
         """
-        return helpers.Frame.kstest_series(self.ror, distr=self.distribution)
+        return helpers.Frame.kstest_series(self._require_history(), distr=self.distribution)
 
     @property
     def kstest_for_all_distributions(self) -> pd.DataFrame:
@@ -912,9 +887,8 @@ class MonteCarlo:
         --------
         kstest : Run the KS test for a single distribution.
         """
-        ks_results = []
-        for d in settings.distributions:
-            ks_results.append(helpers.Frame.kstest_series(self.ror, distr=d))
+        history = self._require_history()
+        ks_results = [helpers.Frame.kstest_series(history, distr=d) for d in settings.distributions]
         return pd.DataFrame(ks_results, index=settings.distributions)
 
     # Plots
@@ -972,6 +946,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.plot_qq(bootstrap_size_var=2000, zoom_to_left_tail=50, figsize=(10, 10))
         >>> plt.show()
         """
+        history = self._require_history()
         distr = self.distribution
         parameters = self.get_parameters_for_distribution()
         _, ax = plt.subplots(figsize=figsize)
@@ -982,8 +957,8 @@ class MonteCarlo:
             p_zoom = 1
         else:
             raise ValueError("Zoom level must be between 1 and 99 (or None).")
-        var_emp = -helpers.Frame.get_var_historic(ror=self.ror, level=int(alpha * 100))
-        cvar_emp = -helpers.Frame.get_cvar_historic(ror=self.ror, level=int(alpha * 100))
+        var_emp = -helpers.Frame.get_var_historic(ror=history, level=int(alpha * 100))
+        cvar_emp = -helpers.Frame.get_cvar_historic(ror=history, level=int(alpha * 100))
         if distr == "norm":
             distargs = ()
             distribution = scipy.stats.norm
@@ -1040,7 +1015,7 @@ class MonteCarlo:
         )
 
         sm.qqplot(
-            self.ror,
+            history,
             dist=distribution,
             distargs=distargs,
             loc=parameters[0] if distr == "norm" else parameters[1],
@@ -1055,7 +1030,7 @@ class MonteCarlo:
         if bootstrap_size_var:
             bootsrap_number = bootstrap_size_var
             rng = np.random.default_rng(seed=11)
-            samples = rng.choice(self.ror, size=(bootsrap_number, self.ror.size), replace=True)
+            samples = rng.choice(history, size=(bootsrap_number, history.size), replace=True)
             boot_var, boot_cvar = _bootstrap_tail_statistics(samples, alpha)
             var_ci = np.quantile(boot_var, [0.025, 0.975])
             cvar_ci = np.quantile(boot_cvar, [0.025, 0.975])
@@ -1065,8 +1040,8 @@ class MonteCarlo:
 
         # Zoom to the left tail (large drawdowns)
         if zoom_to_left_tail:
-            y10_emp = float(np.quantile(self.ror, p_zoom))
-            y001_emp = float(np.quantile(self.ror, 0.001))
+            y10_emp = float(np.quantile(history, p_zoom))
+            y001_emp = float(np.quantile(history, 0.001))
             ax.set_xlim(x001_theor, x10_theor)
             ax.set_ylim(y001_emp, y10_emp)
 
@@ -1113,7 +1088,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.plot_hist_fit()
         >>> plt.show()
         """
-        data = self.ror
+        data = self._require_history()
         _, ax = plt.subplots()
         # Plot the histogram
         ax.hist(data, bins=bins, density=True, alpha=0.6, color="g")
