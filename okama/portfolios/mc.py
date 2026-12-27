@@ -1,6 +1,7 @@
 from __future__ import annotations  # noqa: I001
 
 import logging
+import re
 
 import pandas as pd
 import numpy as np
@@ -16,6 +17,10 @@ from okama.common.helpers import tails, helpers
 
 # Module-level logger
 logger = logging.getLogger(__name__)
+
+
+def _current_month() -> pd.Period:
+    return pd.Period.now("M")
 
 
 def _bootstrap_tail_statistics(samples: np.ndarray, alpha: float) -> tuple[np.ndarray, np.ndarray]:
@@ -74,17 +79,20 @@ def _resolve_params_for_normal(ror: pd.Series, parameters: tuple | None) -> tupl
 
 
 def resolve_distribution_parameters(
-    ror: pd.Series,
+    ror: pd.Series | None,
     distribution: str,
     distribution_parameters: tuple | None,
 ) -> tuple[float, ...]:
     """Resolve a fully specified parameter tuple for `distribution`.
 
-    User-supplied values win; anything left as None is estimated from `ror`.
+    Without `ror`, every parameter is required. Otherwise, missing values
+    are estimated from the historical series.
     This is the pure counterpart of `MonteCarlo.get_parameters_for_distribution`
     and reads nothing but the three arguments, which is what lets `FinPlan`
     resolve parameters per stage without touching a portfolio's `dcf.mc`.
     """
+    if ror is None:
+        return validators.validate_standalone_parameters(distribution, distribution_parameters)
     match distribution:
         case "norm":
             return _resolve_params_for_normal(ror, distribution_parameters)
@@ -97,7 +105,7 @@ def resolve_distribution_parameters(
 
 
 def generate_returns_ts(
-    ror: pd.Series,
+    ror: pd.Series | None,
     distribution: str,
     distribution_parameters: tuple | None,
     n_paths: int,
@@ -106,7 +114,8 @@ def generate_returns_ts(
 ) -> pd.DataFrame:
     """Draw a Monte Carlo monthly return matrix of shape (len(index), n_paths).
 
-    Parameters not fixed by `distribution_parameters` are estimated from `ror`.
+    Supply complete monthly parameters when `ror` is None. With historical
+    returns, missing distribution parameters are estimated from `ror`.
     The caller owns the random generator, so a plan can give each stage its own
     stream while keeping one plan-level seed.
     """
@@ -147,94 +156,116 @@ def generate_returns_ts(
 
 class MonteCarlo:
     """
-    Monte Carlo simulation parameters for an investment portfolio.
+    Simulate monthly simple returns from explicit parameters or portfolio history.
 
     Parameters
     ----------
-    parent : PortfolioDCF
-        Parent `PortfolioDCF` instance.
-
+    parent : PortfolioDCF or None, default None
+        Omit for an offline simulation. A portfolio supplies its historical
+        returns for fitting and diagnostics through ``portfolio.dcf.mc``.
     distribution : {'norm', 'lognorm', 't'}, default 'norm'
-        Distribution used to generate random monthly rates of return.
-
-        - 'norm' : Normal distribution.
-        - 'lognorm' : Lognormal distribution.
-        - 't' : Student's t-distribution.
-
+        Distribution of monthly returns.
     distribution_parameters : tuple or None, default None
-        Parameters for the selected distribution. The expected tuple structure depends on
-        `distribution`:
+        Supply finite monthly parameters without a portfolio.
 
-        - 'norm' : (mu, sigma)
-        - 'lognorm' : (shape, loc, scale)
-        - 't' : (df, loc, scale)
+        - 'norm' takes (mean, sigma) with nonnegative standard deviation.
+        - 'lognorm' takes (shape, -1, scale) with positive shape and scale.
+        - 't' takes (df, loc, scale) with df above 2 and positive scale.
 
-        Any element can be `None` to indicate it should be inferred from the historical
-        returns (for example, `(3, None, None)` fixes `df=3` for the t-distribution and
-        estimates `loc` and `scale`).
-
+        With a portfolio, missing parameters are estimated from historical
+        returns. For example, ``(3, None, None)`` fixes the degrees of freedom
+        of Student's t and estimates the location and scale.
     period : int, default 25
-        Forecast horizon in years.
-
+        Forecast horizon in whole years.
     mc_number : int, default 100
-        Number of random scenarios to generate.
+        Number of simulated paths.
+    seed : int or None, default None
+        Nonnegative random seed for reproducible draws.
+    start : str or None, default None
+        First simulated month (``YYYY-MM``). Defaults to the current month
+        at construction. A portfolio always uses its last month instead.
 
     Examples
     --------
-    >>> import matplotlib.pyplot as plt
-
+    >>> mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), period=1, mc_number=3, seed=42)
+    >>> mc.monte_carlo_returns_ts.shape
+    (12, 3)
     >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")
     >>> pf.dcf.set_mc_parameters(distribution="t", period=10, mc_number=100)
-    >>> ind = ok.IndexationStrategy(pf)
-    >>> ind.initial_investment = 10_000
-    >>> ind.frequency = "year"
-    >>> ind.amount = -1_500
-    >>> ind.indexation = "inflation"
-    >>> pf.dcf.cashflow_parameters = ind
-    >>> pf.dcf.monte_carlo_wealth(discounting="fv", include_negative_values=False).plot()
-    >>> plt.show()
+    >>> pf.dcf.mc.monte_carlo_returns_ts.shape
+    (120, 100)
     """
 
     def __init__(
         self,
-        parent: dcf.PortfolioDCF,
+        parent: dcf.PortfolioDCF | None = None,
         distribution: str = "norm",
         distribution_parameters: tuple | None = None,
         period: int = 25,
         mc_number: int = 100,
         seed: int | None = None,
-    ):
+        *,
+        start: str | None = None,
+    ) -> None:
         self.parent = parent
+        self._returns_revision = 0
+        if parent is None:
+            if start is not None and (
+                not isinstance(start, str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", start)
+            ):
+                raise ValueError("start must be a month in YYYY-MM format.")
+            self._start = _current_month() if start is None else pd.Period(start, freq="M")
+            self.ror = None
+            self._set_standalone_parameters(distribution, distribution_parameters, period, mc_number, seed)
+        else:
+            if start is not None:
+                raise ValueError("A portfolio supplies the start month from its history.")
+            if parent.parent is None:
+                raise ValueError("A standalone DCF cannot supply portfolio history.")
+            self.ror = parent.parent.ror
+            self._distribution = distribution
+            self._distribution_parameters = distribution_parameters
+            self._period = period
+            self._mc_number = mc_number
+            self._seed = seed
+            self._reset_draw()
+
+    def _set_standalone_parameters(
+        self, distribution: str, distribution_parameters: tuple | None, period: int, mc_number: int, seed: int | None
+    ) -> None:
+        """Validate a complete model before replacing the settings of a shared draw."""
+        parameters = validators.validate_standalone_parameters(distribution, distribution_parameters)
+        self._validate_integer("period", period)
+        self._validate_integer("mc_number", mc_number)
+        if seed is not None:
+            self._validate_integer("seed", seed, minimum=0)
         self._distribution = distribution
-        self._distribution_parameters = distribution_parameters
+        self._distribution_parameters = parameters
         self._period = period
         self._mc_number = mc_number
         self._seed = seed
-        self._returns_ts_cache: pd.DataFrame | None = None
-        self._returns_snapshot: np.ndarray | None = None
-        self._returns_snapshot_index: pd.Index | None = None
-        self._returns_snapshot_columns: pd.Index | None = None
-        self._returns_snapshot_nan = False
-        self._returns_revision = 0
-        self._cagr_cache: pd.Series | None = None
-        self._cagr_revision: int | None = None
-        self.ror = self.parent.parent.ror
+        self._reset_draw()
 
-    def __repr__(self):
-        """
-        Representation of the MonteCarlo configuration.
+    def _validate_integer(self, name: str, value: int, minimum: int = 1) -> None:
+        if self.parent is None and isinstance(value, bool):
+            raise TypeError(f"{name} must be an integer.")
+        validators.validate_integer(
+            name,
+            value,
+            min_value=minimum if self.parent is None else None,
+            inclusive=True,
+            custom_min_message=f"{name} must be at least {minimum}.",
+        )
 
-        Returns
-        -------
-        str
-            A stringified pandas Series containing key Monte Carlo settings such as
-            distribution type, parameters (raw and processed), forecast period, and
-            number of scenarios.
-        """
-        # Limit precision of resolved distribution parameters to two decimals for representation purposes
+    def __repr__(self) -> str:
+        source = (
+            {"First return month": self._start}
+            if self.parent is None
+            else {"Portfolio symbol": self.parent.parent.symbol}
+        )
         resolved_params = tuple(round(p, 2) for p in self.get_parameters_for_distribution())
         dic = {
-            "Portfolio symbol": self.parent.parent.symbol,
+            **source,
             "Monte Carlo distribution": self.distribution,
             "Distribution parameters": self.distribution_parameters,
             "Distribution parameters after resolving": resolved_params,
@@ -245,83 +276,53 @@ class MonteCarlo:
 
     @property
     def distribution(self) -> str:
-        """
-        Distribution used to generate random monthly rates of return.
-
-        Allowed values:
-
-        - 'norm' : Normal distribution.
-        - 'lognorm' : Lognormal distribution.
-        - 't' : Student's t-distribution.
-
-        Returns
-        -------
-        str
-        """
+        """Monthly return distribution, one of ``norm``, ``lognorm`` and ``t``."""
         return self._distribution
 
     @distribution.setter
-    def distribution(self, distribution):
+    def distribution(self, distribution: str) -> None:
         validators.validate_distribution(distribution)
+        if self.parent is None and distribution != self.distribution:
+            raise ValueError(
+                "To change the standalone distribution, supply all parameters via "
+                "PortfolioDCF.set_mc_parameters() or create a new MonteCarlo."
+            )
         self._clear_cf_cache()
         self._distribution = distribution
 
     @property
-    def distribution_parameters(self) -> tuple:
-        """
-        Distribution parameters provided by the user for the selected distribution.
-
-        The expected tuple structure depends on the current distribution:
-        - 'norm' : (mu, sigma)
-        - 'lognorm' : (shape, loc, scale)
-        - 't' : (df, loc, scale)
-
-        Any element can be `None` to indicate it should be inferred from historical returns.
-
-        Returns
-        -------
-        tuple or None
-            Raw distribution parameters as configured. May contain `None` values.
-        """
+    def distribution_parameters(self) -> tuple | None:
+        """Monthly distribution parameters. Missing values require portfolio history."""
         return self._distribution_parameters
 
     @distribution_parameters.setter
-    def distribution_parameters(self, parameters):
-        validators.validate_distribution_parameters(self.distribution, parameters)
+    def distribution_parameters(self, parameters: tuple | None) -> None:
+        if self.parent is None:
+            parameters = validators.validate_standalone_parameters(self.distribution, parameters)
+        else:
+            validators.validate_distribution_parameters(self.distribution, parameters)
         self._clear_cf_cache()
         self._distribution_parameters = parameters
 
     @property
     def period(self) -> int:
-        """
-        Forecast period in years for portfolio wealth index time series.
-
-        Returns
-        -------
-        int
-        """
+        """Forecast horizon in whole years."""
         return self._period
 
     @period.setter
-    def period(self, period):
-        validators.validate_integer("period", period)
+    def period(self, period: int) -> None:
+        self._validate_integer("period", period)
         self._clear_cf_cache()
         self._period = period
 
     @property
     def mc_number(self) -> int:
-        """
-        Number of random scenarios to generate with Monte Carlo simulation.
-
-        Returns
-        -------
-        int
-        """
+        """Number of simulated paths."""
         return self._mc_number
 
     @mc_number.setter
-    def mc_number(self, mc_number):
-        validators.validate_integer("mc_number", mc_number)
+    def mc_number(self, mc_number: int) -> None:
+        self._validate_integer("mc_number", mc_number)
         self._clear_cf_cache()
         self._mc_number = mc_number
 
@@ -342,19 +343,27 @@ class MonteCarlo:
         return self._seed
 
     @seed.setter
-    def seed(self, seed):
+    def seed(self, seed: int | None) -> None:
         if seed is not None:
-            validators.validate_integer("seed", seed)
+            self._validate_integer("seed", seed, minimum=0)
         self._clear_cf_cache()
         self._seed = seed
 
-    def _clear_cf_cache(self):
-        self.parent._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
-        self.parent._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
-        self._returns_ts_cache = None
-        self._returns_snapshot = None
-        self._cagr_cache = None
-        self._cagr_revision = None
+    def _clear_cf_cache(self) -> None:
+        if self.parent is not None:
+            self.parent._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
+            self.parent._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
+        self._reset_draw()
+
+    def _reset_draw(self) -> None:
+        """Discard cached data while keeping the revision monotonic for every consumer."""
+        self._returns_ts_cache: pd.DataFrame | None = None
+        self._returns_snapshot: np.ndarray | None = None
+        self._returns_snapshot_index: pd.Index | None = None
+        self._returns_snapshot_columns: pd.Index | None = None
+        self._returns_snapshot_nan = False
+        self._cagr_cache: pd.Series | None = None
+        self._cagr_revision: int | None = None
 
     def _returns_state(self) -> int | None:
         """Observe the latest mutable draw once for all derived result caches."""
@@ -384,6 +393,11 @@ class MonteCarlo:
             self._returns_revision += 1
         return self._returns_revision
 
+    def _require_history(self) -> pd.Series:
+        if self.ror is None:
+            raise ValueError("This operation requires historical portfolio returns.")
+        return self.ror
+
     def backtesting_error(self, var_level: int = 5) -> dict:
         """
         Calculate Backtesting Error as the difference between empirical and theoretical
@@ -410,12 +424,13 @@ class MonteCarlo:
                 Difference between empirical and theoretical Conditional
                 Value-at-Risk at the specified level.
         """
+        history = self._require_history()
         parameters = self.get_parameters_for_distribution()
         # Var CVaR
         var_theor = tails.var_theoretical(distr=self.distribution, alpha=var_level / 100, args=parameters)
         cvar_theor = tails.cvar_theoretical(distr=self.distribution, alpha=var_level / 100, args=parameters)
-        var_emp = -helpers.Frame.get_var_historic(ror=self.ror, level=var_level)
-        cvar_emp = -helpers.Frame.get_cvar_historic(ror=self.ror, level=var_level)
+        var_emp = -helpers.Frame.get_var_historic(ror=history, level=var_level)
+        cvar_emp = -helpers.Frame.get_cvar_historic(ror=history, level=var_level)
         delta_var = var_emp - var_theor
         delta_cvar = cvar_emp - cvar_theor
         # Arithmetic mean
@@ -428,7 +443,7 @@ class MonteCarlo:
                 mean_t = parameters[1]
             case _:
                 raise ValueError("Unknown distribution: " + self.distribution)
-        delta_arithmetic_mean = mean_t - self.ror.mean()
+        delta_arithmetic_mean = mean_t - history.mean()
         return {
             "delta_arithmetic_mean": float(delta_arithmetic_mean),
             "delta_var": float(delta_var),
@@ -461,9 +476,10 @@ class MonteCarlo:
         """
         if var_level not in range(1, 100):
             raise ValueError("var_level must be in [1, 99]")
+        history = self._require_history()
         _, loc, scale = self._get_params_for_t()
-        var_emp = -helpers.Frame.get_var_historic(ror=self.ror, level=var_level)
-        cvar_emp = -helpers.Frame.get_cvar_historic(ror=self.ror, level=var_level)
+        var_emp = -helpers.Frame.get_var_historic(ror=history, level=var_level)
+        cvar_emp = -helpers.Frame.get_cvar_historic(ror=history, level=var_level)
 
         def loss(df):
             var_theor = tails.var_t(alpha=var_level / 100, v=df, loc=loc, scale=scale)
@@ -486,9 +502,8 @@ class MonteCarlo:
         """
         Resolve and return fully specified parameters for the current distribution.
 
-        This method combines user-provided parameters (which may contain None values)
-        with parameters estimated from the historical returns to produce a complete
-        set of arguments for the selected distribution.
+        Standalone simulations return their explicit monthly parameters.
+        With a portfolio, historical returns supply any missing values.
 
         Returns
         -------
@@ -511,49 +526,20 @@ class MonteCarlo:
     @property
     def monte_carlo_returns_ts(self) -> pd.DataFrame:
         """
-        Generate portfolio monthly rate of return time series with Monte Carlo simulation.
+        Monthly simple returns with one column per simulated path.
 
-        Monte Carlo simulation generates n random monthly time series with a given distribution.
-        Forecast period should not exceed 1/2 of portfolio history period length.
-
-        First date of forecaseted returns is portfolio last_date.
-
-        Returns
-        -------
-        DataFrame
-            Table with n random rate of return monthly time series.
-
-        Notes
-        -----
-        The draw is generated once and cached: repeated accesses return the same
-        scenarios until a Monte Carlo parameter changes (`distribution`,
-        `distribution_parameters`, `period`, `mc_number` or `seed`), which invalidates
-        the cache. Set `seed` for reproducible draws (see `MonteCarlo.seed`). This
-        shared cache is what keeps `monte_carlo_wealth` and `monte_carlo_cash_flow`
-        consistent on the same scenario set.
+        The first month is ``start`` for a standalone simulation or the last
+        month of the portfolio history. Repeated reads return the same mutable
+        DataFrame until a simulation setting changes. DCFs sharing this instance
+        use the same paths, even with ``seed=None``. In-place edits are reflected
+        in CAGR and cash-flow results on their next read.
 
         Examples
         --------
-        >>> pf = ok.Portfolio(
-        ...     ["SPY.US", "AGG.US", "GLD.US"],
-        ...     weights=[0.60, 0.35, 0.05],
-        ...     rebalancing_strategy=ok.Rebalance(period="month"),
-        ... )
+        >>> pf = ok.Portfolio(["SPY.US", "AGG.US", "GLD.US"], weights=[0.60, 0.35, 0.05])
         >>> pf.dcf.set_mc_parameters(period=8, mc_number=5000, seed=0)
-        >>> pf.dcf.mc.monte_carlo_returns_ts
-                         0         1         2     ...      4997      4998      4999
-        2021-07 -0.008383 -0.013167 -0.031659  ...  0.046717  0.065675  0.017933
-        2021-08  0.038773 -0.023627  0.039208  ... -0.016075  0.034439  0.001856
-        2021-09  0.005026 -0.007195 -0.003300  ... -0.041591  0.021173  0.114225
-        2021-10 -0.007257  0.003013 -0.004958  ...  0.037057 -0.009689 -0.003242
-        2021-11 -0.005006  0.007090  0.020741  ...  0.026509 -0.023554  0.010271
-                   ...       ...       ...  ...       ...       ...       ...
-        2029-02 -0.065898 -0.003673  0.001198  ...  0.039293  0.015963 -0.050704
-        2029-03  0.021215  0.008783 -0.017003  ...  0.035144  0.002169  0.015055
-        2029-04  0.002454 -0.016281  0.017004  ...  0.032535  0.027196 -0.029475
-        2029-05  0.011206  0.023396 -0.013757  ... -0.044717 -0.025613 -0.002066
-        2029-06 -0.016740 -0.007955  0.002862  ... -0.027956 -0.012339  0.048974
-        [96 rows x 5000 columns]
+        >>> pf.dcf.mc.monte_carlo_returns_ts.shape
+        (96, 5000)
         """
         if self._returns_ts_cache is None:
             self._returns_ts_cache = self._generate_returns_ts()
@@ -571,13 +557,10 @@ class MonteCarlo:
             rng=np.random.default_rng(self.seed),
         )
 
-    def _forecast_preparation(self) -> tuple[int, pd.DatetimeIndex]:
+    def _forecast_preparation(self) -> tuple[int, pd.PeriodIndex]:
         period_months = self.period * settings._MONTHS_PER_YEAR
-        # make periods index where the shape is max_period
-        start_period = self.parent.parent.last_date.to_period("M")
-        end_period = self.parent.parent.last_date.to_period("M") + period_months - 1
-        ts_index = pd.period_range(start_period, end_period, freq="M")
-        return period_months, ts_index
+        start = self._start if self.parent is None else self.parent.parent.last_date.to_period("M")
+        return period_months, pd.period_range(start, periods=period_months, freq="M")
 
     def _get_cagr_distribution(self) -> pd.Series:
         """
@@ -706,7 +689,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.skewness.plot()
         >>> plt.show()
         """
-        return helpers.Frame.skewness(self.ror)
+        return helpers.Frame.skewness(self._require_history())
 
     def skewness_rolling(self, window: int = 60):
         """
@@ -750,7 +733,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.skewness_rolling(window=12 * 10).plot()
         >>> plt.show()
         """
-        return helpers.Frame.skewness_rolling(self.ror, window=window)
+        return helpers.Frame.skewness_rolling(self._require_history(), window=window)
 
     @property
     def kurtosis(self):
@@ -788,7 +771,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.kurtosis.plot()
         >>> plt.show()
         """
-        return helpers.Frame.kurtosis(self.ror)
+        return helpers.Frame.kurtosis(self._require_history())
 
     def kurtosis_rolling(self, window: int = 60):
         """
@@ -833,7 +816,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.kurtosis_rolling(window=12 * 10).plot()
         >>> plt.show()
         """
-        return helpers.Frame.kurtosis_rolling(self.ror, window=window)
+        return helpers.Frame.kurtosis_rolling(self._require_history(), window=window)
 
     @property
     def jarque_bera(self) -> dict[str, float]:
@@ -861,7 +844,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.jarque_bera
         {'statistic': 58.27670538027455, 'p-value': 2.2148949341271873e-13}
         """
-        return helpers.Frame.jarque_bera_series(self.ror)
+        return helpers.Frame.jarque_bera_series(self._require_history())
 
     @property
     def kstest(self) -> dict[str, float]:
@@ -896,7 +879,7 @@ class MonteCarlo:
         Kolmogorov-Smirnov test shows that GLD rate of return time series fits lognormal distribution
         better than normal one.
         """
-        return helpers.Frame.kstest_series(self.ror, distr=self.distribution)
+        return helpers.Frame.kstest_series(self._require_history(), distr=self.distribution)
 
     @property
     def kstest_for_all_distributions(self) -> pd.DataFrame:
@@ -919,9 +902,8 @@ class MonteCarlo:
         --------
         kstest : Run the KS test for a single distribution.
         """
-        ks_results = []
-        for d in settings.distributions:
-            ks_results.append(helpers.Frame.kstest_series(self.ror, distr=d))
+        history = self._require_history()
+        ks_results = [helpers.Frame.kstest_series(history, distr=d) for d in settings.distributions]
         return pd.DataFrame(ks_results, index=settings.distributions)
 
     # Plots
@@ -979,6 +961,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.plot_qq(bootstrap_size_var=2000, zoom_to_left_tail=50, figsize=(10, 10))
         >>> plt.show()
         """
+        history = self._require_history()
         distr = self.distribution
         parameters = self.get_parameters_for_distribution()
         _, ax = plt.subplots(figsize=figsize)
@@ -989,8 +972,8 @@ class MonteCarlo:
             p_zoom = 1
         else:
             raise ValueError("Zoom level must be between 1 and 99 (or None).")
-        var_emp = -helpers.Frame.get_var_historic(ror=self.ror, level=int(alpha * 100))
-        cvar_emp = -helpers.Frame.get_cvar_historic(ror=self.ror, level=int(alpha * 100))
+        var_emp = -helpers.Frame.get_var_historic(ror=history, level=int(alpha * 100))
+        cvar_emp = -helpers.Frame.get_cvar_historic(ror=history, level=int(alpha * 100))
         if distr == "norm":
             distargs = ()
             distribution = scipy.stats.norm
@@ -1047,7 +1030,7 @@ class MonteCarlo:
         )
 
         sm.qqplot(
-            self.ror,
+            history,
             dist=distribution,
             distargs=distargs,
             loc=parameters[0] if distr == "norm" else parameters[1],
@@ -1062,7 +1045,7 @@ class MonteCarlo:
         if bootstrap_size_var:
             bootsrap_number = bootstrap_size_var
             rng = np.random.default_rng(seed=11)
-            samples = rng.choice(self.ror, size=(bootsrap_number, self.ror.size), replace=True)
+            samples = rng.choice(history, size=(bootsrap_number, history.size), replace=True)
             boot_var, boot_cvar = _bootstrap_tail_statistics(samples, alpha)
             var_ci = np.quantile(boot_var, [0.025, 0.975])
             cvar_ci = np.quantile(boot_cvar, [0.025, 0.975])
@@ -1072,8 +1055,8 @@ class MonteCarlo:
 
         # Zoom to the left tail (large drawdowns)
         if zoom_to_left_tail:
-            y10_emp = float(np.quantile(self.ror, p_zoom))
-            y001_emp = float(np.quantile(self.ror, 0.001))
+            y10_emp = float(np.quantile(history, p_zoom))
+            y001_emp = float(np.quantile(history, 0.001))
             ax.set_xlim(x001_theor, x10_theor)
             ax.set_ylim(y001_emp, y10_emp)
 
@@ -1120,7 +1103,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.plot_hist_fit()
         >>> plt.show()
         """
-        data = self.ror
+        data = self._require_history()
         _, ax = plt.subplots()
         # Plot the histogram
         ax.hist(data, bins=bins, density=True, alpha=0.6, color="g")
