@@ -1,6 +1,7 @@
 """Various validators"""
 
-import numbers  # noqa: I001
+import math
+import numbers
 import operator
 from typing import Any
 
@@ -126,3 +127,26 @@ def validate_distribution_parameters(distr: str, param: tuple) -> None:
                 raise ValueError("Degrees of freedom (df) for Student's t-distribution must be > 2.")
         case _:
             raise ValueError("Unknown distribution.")
+
+
+def validate_standalone_parameters(distribution: str, parameters: tuple | None) -> tuple[float, ...]:
+    """Validate a complete monthly model before any fitting or location normalization."""
+    validate_distribution(distribution)
+    if not isinstance(parameters, (tuple, list)) or any(
+        isinstance(x, bool) or not isinstance(x, numbers.Real) for x in parameters
+    ):
+        raise ValueError("Standalone distribution parameters must be complete real numbers.")
+    values = tuple(float(x) for x in parameters)
+    if not all(math.isfinite(x) for x in values):
+        raise ValueError("Distribution parameters must be finite.")
+    validate_distribution_parameters(distribution, values)
+    if distribution == "norm" and values[1] < 0:
+        raise ValueError("Normal sigma must be nonnegative.")
+    if distribution == "lognorm":
+        if values[0] <= 0:
+            raise ValueError("Lognormal shape must be positive.")
+        if values[1] != -1:
+            raise ValueError("Lognormal loc must be -1.")
+    if distribution in ("t", "lognorm") and values[2] <= 0:
+        raise ValueError("Distribution scale must be positive.")
+    return values
