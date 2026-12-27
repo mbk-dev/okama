@@ -101,3 +101,22 @@ def test_parentless_strategy_is_editable(strategy_type: type[ok.CashFlow], field
     strategy = strategy_type()
     setattr(strategy, field, value)
     assert getattr(strategy, field) == value
+
+
+@_CASES
+def test_public_strategy_parity(
+    strategy_type: type[ok.CashFlow], options: dict, payments: list[float], closing: float
+) -> None:
+    strategy = strategy_type(initial_investment=1_000, **options)
+    paths = _paths(strategy)
+    mc = ok.MonteCarlo(distribution_parameters=(0.0, 0.0), start="2027-01", period=1, mc_number=2)
+    mc.monte_carlo_returns_ts.iloc[:, :] = paths.to_numpy()
+    dcf = ok.PortfolioDCF(mc=mc, discount_rate=0.0)
+    dcf.cashflow_parameters = strategy
+    wealth = dcf.monte_carlo_wealth()
+    flows = dcf.monte_carlo_cash_flow("fv", remove_if_wealth_index_negative=False)
+    expected_wealth, expected_flows = calc.get_monte_carlo_cashflow_outputs(paths, strategy, 0.0)
+    pd.testing.assert_frame_equal(wealth, expected_wealth)
+    pd.testing.assert_frame_equal(flows, expected_flows)
+    np.testing.assert_allclose(flows.iloc[:, 0], payments)
+    assert wealth.iloc[-1, 0] == pytest.approx(closing)

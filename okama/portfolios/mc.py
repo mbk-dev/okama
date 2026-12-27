@@ -206,33 +206,43 @@ class MonteCarlo:
         start: str | None = None,
     ) -> None:
         self.parent = parent
+        self._returns_revision = 0
         if parent is None:
-            distribution_parameters = validators.validate_standalone_parameters(distribution, distribution_parameters)
-            self._validate_integer("period", period)
-            self._validate_integer("mc_number", mc_number)
-            if seed is not None:
-                self._validate_integer("seed", seed, minimum=0)
             if start is not None and (
                 not isinstance(start, str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", start)
             ):
                 raise ValueError("start must be a month in YYYY-MM format.")
             self._start = _current_month() if start is None else pd.Period(start, freq="M")
-        elif start is not None:
-            raise ValueError("A portfolio supplies the start month from its history.")
-        self.ror = None if parent is None else parent.parent.ror
+            self.ror = None
+            self._set_standalone_parameters(distribution, distribution_parameters, period, mc_number, seed)
+        else:
+            if start is not None:
+                raise ValueError("A portfolio supplies the start month from its history.")
+            if parent.parent is None:
+                raise ValueError("A standalone DCF cannot supply portfolio history.")
+            self.ror = parent.parent.ror
+            self._distribution = distribution
+            self._distribution_parameters = distribution_parameters
+            self._period = period
+            self._mc_number = mc_number
+            self._seed = seed
+            self._reset_draw()
+
+    def _set_standalone_parameters(
+        self, distribution: str, distribution_parameters: tuple | None, period: int, mc_number: int, seed: int | None
+    ) -> None:
+        """Validate a complete model before replacing the settings of a shared draw."""
+        parameters = validators.validate_standalone_parameters(distribution, distribution_parameters)
+        self._validate_integer("period", period)
+        self._validate_integer("mc_number", mc_number)
+        if seed is not None:
+            self._validate_integer("seed", seed, minimum=0)
         self._distribution = distribution
-        self._distribution_parameters = distribution_parameters
+        self._distribution_parameters = parameters
         self._period = period
         self._mc_number = mc_number
         self._seed = seed
-        self._returns_ts_cache: pd.DataFrame | None = None
-        self._returns_snapshot: np.ndarray | None = None
-        self._returns_snapshot_index: pd.Index | None = None
-        self._returns_snapshot_columns: pd.Index | None = None
-        self._returns_snapshot_nan = False
-        self._returns_revision = 0
-        self._cagr_cache: pd.Series | None = None
-        self._cagr_revision: int | None = None
+        self._reset_draw()
 
     def _validate_integer(self, name: str, value: int, minimum: int = 1) -> None:
         if self.parent is None and isinstance(value, bool):
@@ -341,13 +351,17 @@ class MonteCarlo:
         if self.parent is not None:
             self.parent._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
             self.parent._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
-        self._returns_ts_cache = None
-        self._returns_snapshot = None
-        self._returns_snapshot_index = None
-        self._returns_snapshot_columns = None
+        self._reset_draw()
+
+    def _reset_draw(self) -> None:
+        """Discard cached data while keeping the revision monotonic for every consumer."""
+        self._returns_ts_cache: pd.DataFrame | None = None
+        self._returns_snapshot: np.ndarray | None = None
+        self._returns_snapshot_index: pd.Index | None = None
+        self._returns_snapshot_columns: pd.Index | None = None
         self._returns_snapshot_nan = False
-        self._cagr_cache = None
-        self._cagr_revision = None
+        self._cagr_cache: pd.Series | None = None
+        self._cagr_revision: int | None = None
 
     def _returns_state(self) -> int | None:
         """Observe the latest mutable draw once for all derived result caches."""
