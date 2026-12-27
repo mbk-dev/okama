@@ -145,20 +145,26 @@ def test_seeded_standalone_percentiles_repeat() -> None:
 
 @pytest.mark.parametrize(("field", "value"), [("period", 2), ("mc_number", 7), ("seed", 0)])
 def test_standalone_draw_uses_new_settings(field: str, value: int) -> None:
-    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), period=1, mc_number=3, seed=42)
+    requested = {"period": 1, "mc_number": 3, "seed": 42}
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), **requested)
     before = mc.monte_carlo_returns_ts
+    requested[field] = value
     setattr(mc, field, value)
+    assert {key: getattr(mc, key) for key in requested} == requested
     assert mc.monte_carlo_returns_ts is not before
-    expected = np.random.default_rng(mc.seed).normal(0.005, 0.03, (12 * mc.period, mc.mc_number))
+    shape = (12 * requested["period"], requested["mc_number"])
+    expected = np.random.default_rng(requested["seed"]).normal(0.005, 0.03, shape)
     np.testing.assert_array_equal(mc.monte_carlo_returns_ts, expected)
 
 
 @pytest.mark.parametrize(("field", "invalid"), [("period", 0), ("mc_number", -1), ("seed", True)])
 def test_bad_count_preserves_draw(field: str, invalid: int) -> None:
-    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03))
+    mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), period=1, mc_number=3, seed=None)
     first = mc.monte_carlo_returns_ts
+    original = (mc.period, mc.mc_number, mc.seed, mc.distribution, mc.distribution_parameters)
     with pytest.raises((ValueError, TypeError), match=field):
         setattr(mc, field, invalid)
+    assert (mc.period, mc.mc_number, mc.seed, mc.distribution, mc.distribution_parameters) == original
     assert mc.monte_carlo_returns_ts is first
 
 
