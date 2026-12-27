@@ -1,6 +1,7 @@
 """Standalone Monte Carlo inputs and paths, independent of asset fixtures."""
 
 from collections.abc import Callable
+from operator import attrgetter, methodcaller
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -169,17 +170,17 @@ def test_standalone_repr() -> None:
 @pytest.mark.parametrize(
     "operation",
     [
-        lambda mc: mc.backtesting_error(),
-        lambda mc: mc.optimize_df_for_students(5),
-        lambda mc: mc.skewness,
-        lambda mc: mc.skewness_rolling(),
-        lambda mc: mc.kurtosis,
-        lambda mc: mc.kurtosis_rolling(),
-        lambda mc: mc.jarque_bera,
-        lambda mc: mc.kstest,
-        lambda mc: mc.kstest_for_all_distributions,
-        lambda mc: mc.plot_qq(),
-        lambda mc: mc.plot_hist_fit(),
+        methodcaller("backtesting_error"),
+        methodcaller("optimize_df_for_students", 5),
+        attrgetter("skewness"),
+        methodcaller("skewness_rolling"),
+        attrgetter("kurtosis"),
+        methodcaller("kurtosis_rolling"),
+        attrgetter("jarque_bera"),
+        attrgetter("kstest"),
+        attrgetter("kstest_for_all_distributions"),
+        methodcaller("plot_qq"),
+        methodcaller("plot_hist_fit"),
     ],
 )
 def test_history_operations_require_history(operation: Callable[[ok.MonteCarlo], object]) -> None:
