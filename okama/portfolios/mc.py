@@ -85,7 +85,8 @@ def resolve_distribution_parameters(
 ) -> tuple[float, ...]:
     """Resolve a fully specified parameter tuple for `distribution`.
 
-    User-supplied values win; anything left as None is estimated from `ror`.
+    Without `ror`, every parameter is required. Otherwise, missing values
+    are estimated from the historical series.
     This is the pure counterpart of `MonteCarlo.get_parameters_for_distribution`
     and reads nothing but the three arguments, which is what lets `FinPlan`
     resolve parameters per stage without touching a portfolio's `dcf.mc`.
@@ -113,7 +114,8 @@ def generate_returns_ts(
 ) -> pd.DataFrame:
     """Draw a Monte Carlo monthly return matrix of shape (len(index), n_paths).
 
-    Parameters not fixed by `distribution_parameters` are estimated from `ror`.
+    Supply complete monthly parameters when `ror` is None. With historical
+    returns, missing distribution parameters are estimated from `ror`.
     The caller owns the random generator, so a plan can give each stage its own
     stream while keeping one plan-level seed.
     """
@@ -500,9 +502,8 @@ class MonteCarlo:
         """
         Resolve and return fully specified parameters for the current distribution.
 
-        This method combines user-provided parameters (which may contain None values)
-        with parameters estimated from the historical returns to produce a complete
-        set of arguments for the selected distribution.
+        Standalone simulations return their explicit monthly parameters.
+        With a portfolio, historical returns supply any missing values.
 
         Returns
         -------

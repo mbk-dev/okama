@@ -17,6 +17,52 @@ simulation class would duplicate the return cache and percentile interface. Putt
 `MonteCarlo` would duplicate DCF responsibilities. Reusing `PortfolioDCF` gives each strategy comparison
 its own results while the draw belongs to one simulation.
 
+## Class relationships
+
+```mermaid
+classDiagram
+    direction TB
+    class Portfolio {
+        +dcf
+        +ror
+        +last_date
+    }
+    class MonteCarlo {
+        +distribution_parameters
+        +period
+        +mc_number
+        +seed
+        +monte_carlo_returns_ts
+        +percentile_distribution_cagr()
+        +percentile_inverse_cagr()
+    }
+    class PortfolioDCF {
+        +discount_rate
+        +set_mc_parameters()
+        +monte_carlo_wealth()
+        +monte_carlo_cash_flow()
+        +monte_carlo_survival_period()
+        +monte_carlo_irr()
+    }
+    class CashFlow {
+        +initial_investment
+        +frequency
+        +extra_cashflow_ts
+    }
+    Portfolio "0..1" *-- "1" PortfolioDCF : dcf
+    PortfolioDCF "0..*" --> "1" MonteCarlo : mc
+    PortfolioDCF --> "0..1" CashFlow : cashflow_parameters
+    CashFlow <|-- IndexationStrategy
+    CashFlow <|-- PercentageStrategy
+    CashFlow <|-- TimeSeriesStrategy
+    IndexationStrategy <|-- CutWithdrawalsIfDrawdown
+    PercentageStrategy <|-- VanguardDynamicSpending
+```
+
+A portfolio creates its own DCF and simulation. A standalone simulation also works alone.
+Any number of standalone DCFs can use that same simulation, each with its own strategy,
+discount rate and cached results. The open triangle points to the base class.
+
 ## Public example
 
 ```python

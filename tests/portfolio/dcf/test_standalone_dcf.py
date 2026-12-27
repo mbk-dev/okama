@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from pytest_mock import MockerFixture
+from scipy import stats
 
 import okama as ok
 from okama.portfolios import dcf_calculations as calc
@@ -230,3 +231,48 @@ def test_standalone_survival_applies_threshold_per_path(flat_mc: ok.MonteCarlo) 
     flat_mc.monte_carlo_returns_ts.iloc[0, 0] = -0.55
     dcf = _monthly(flat_mc, -100)
     assert dcf.monte_carlo_survival_period(threshold=0.4).tolist() == [0.1, 0.5]
+
+
+@pytest.mark.parametrize(
+    ("family", "params"),
+    [("norm", (0.005, 0.03)), ("t", (4, 0.005, 0.03)), ("lognorm", (0.03, -1, 1.005))],
+)
+def test_documented_example_never_loads_history(
+    family: str, params: tuple[float, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deny(*args: object, **kwargs: object) -> None:
+        pytest.fail("Standalone simulations must not load or fit historical data")
+
+    monkeypatch.setattr(ok.Portfolio, "__init__", deny)
+    for name in ("get_symbol_info", "get_ror", "get_macro_ts"):
+        monkeypatch.setattr(ok.QueryData, name, deny)
+    for distribution in (stats.t, stats.lognorm):
+        monkeypatch.setattr(distribution, "fit", deny)
+
+    mc = ok.MonteCarlo(
+        distribution=family, distribution_parameters=params, start="2027-01", period=1, mc_number=3, seed=42
+    )
+    returns = mc.monte_carlo_returns_ts
+    assert returns.shape == (12, 3)
+    np.testing.assert_allclose(
+        list(mc.percentile_distribution_cagr([5, 50, 95]).values()),
+        (1 + returns).prod().sub(1).quantile([0.05, 0.50, 0.95]),
+    )
+    spending = ok.PortfolioDCF(mc=mc, discount_rate=0.04)
+    spending.cashflow_parameters = ok.IndexationStrategy(
+        initial_investment=1_000, frequency="month", amount=-10, indexation=0.02
+    )
+    saving = ok.PortfolioDCF(mc=mc, discount_rate=0.04)
+    saving.cashflow_parameters = ok.PercentageStrategy(initial_investment=1_000, frequency="month", percentage=0.12)
+    assert spending.monte_carlo_wealth().shape == saving.monte_carlo_wealth().shape == (13, 3)
+    assert spending.monte_carlo_cash_flow("fv").iloc[1, 0] == pytest.approx(-10 * 1.02 ** (1 / 12))
+    assert spending.monte_carlo_survival_period().shape == spending.monte_carlo_irr().shape == (3,)
+    assert spending.mc.monte_carlo_returns_ts is saving.mc.monte_carlo_returns_ts is returns
+
+
+def test_standalone_preserves_unbounded_draws(flat_mc: ok.MonteCarlo) -> None:
+    flat_mc.monte_carlo_returns_ts.iloc[0, 0] = -1.25
+    dcf = ok.PortfolioDCF(mc=flat_mc)
+    assert dcf.monte_carlo_wealth().iloc[1, 0] == -250
+    assert dcf.monte_carlo_wealth(include_negative_values=False).iloc[1, 0] == 0
+    assert flat_mc.percentile_distribution_cagr([0])[0] == -1.25

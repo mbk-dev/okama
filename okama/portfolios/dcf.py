@@ -521,7 +521,7 @@ class PortfolioDCF:
     @property
     def initial_investment_fv(self) -> float | None:
         """
-        The future value (FV) of the initial investments at the historical first date.
+        Opening investment in future-value units for the selected strategy.
 
         When the `initial_investment` parameter is not defined, `initial_investment_fv` is set to None.
 
@@ -609,14 +609,11 @@ class PortfolioDCF:
         self, discounting: Literal["fv", "pv"] = "fv", include_negative_values: bool = True
     ) -> pd.DataFrame:
         """
-        Calculate portfolio random wealth indexes with cash flows (withdrawals/contributions) using Monte Carlo simulation.
+        Calculate monthly wealth with withdrawals or contributions for each simulated path.
 
-        Monte Carlo simulation generates n random monthly time series.
-        Each wealth index is calculated with rate of return time series of a given distribution.
-
-        First date of forecasted returns is portfolio last_date.
-        First value for the forecasted wealth indexes is the last historical portfolio index value. It is useful
-        for a chart with historical wealth index and forecasted values.
+        The opening balance is the strategy's initial investment, dated one month
+        before the first simulated return. The first return month is ``start``
+        for a standalone forecast or the last historical month of a portfolio.
 
         Parameters
         ----------
@@ -675,12 +672,10 @@ class PortfolioDCF:
         self, discounting: Literal["fv", "pv"], remove_if_wealth_index_negative: bool = True
     ) -> pd.DataFrame:
         """
-        Calculate portfolio random cash flow (withdrawals/contributions) time series by Monte Carlo simulation.
+        Calculate monthly cash flows for each simulated path.
 
-        Monte Carlo simulation generates n random monthly time series of cash flows.
-        Each cash flow time series corresponds to a wealth index calculated with rate of return time series of a given distribution.
-
-        First date of forecasted returns is portfolio last_date.
+        Rows align with the simulated returns. The extra opening row of the
+        wealth table has no corresponding cash flow in this result.
 
         Parameters
         ----------
@@ -752,7 +747,7 @@ class PortfolioDCF:
         Parameters
         ----------
         backtest : bool, default True
-            Include historical wealth index if True.
+            Include historical wealth if True. Standalone forecasts require ``backtest=False``.
 
         figsize : tuple of (float, float), default None
             Figure size (width, height) in inches. If None, matplotlib defaults are used.

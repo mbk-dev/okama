@@ -283,7 +283,7 @@ class IndexationStrategy(CashFlow):
     @property
     def indexation(self) -> float:
         """
-        Portfolio cash flow indexation rate.
+        Annual effective growth rate of payments.
 
         Returns
         -------
@@ -497,7 +497,7 @@ class VanguardDynamicSpending(PercentageStrategy):
         If True, the previous year's withdrawal amount is indexed before applying
         floor/ceiling limits. Default is False.
     indexation : str or float, optional
-        Indexation rate. Default is None.
+        Annual effective rate. With no portfolio, None uses ``settings.DEFAULT_DISCOUNT_RATE``.
 
     Examples
     --------
@@ -823,7 +823,7 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         Regular withdrawal amount (negative value) before reduction. Default is 0.0.
         The frequency of withdrawals is determined by the `frequency` parameter.
     indexation : str or float, optional
-        Indexation rate for the withdrawal amount. Default is None.
+        Annual effective rate for withdrawals. With no portfolio, None uses ``settings.DEFAULT_DISCOUNT_RATE``.
     crash_threshold_reduction : list[tuple[float, float]], optional
         List of tuples (threshold, reduction_coefficient).
         Example: [(0.20, 0.40)] means if drawdown > 20%, reduce withdrawal by 40%.
