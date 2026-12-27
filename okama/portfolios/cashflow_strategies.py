@@ -15,36 +15,28 @@ class CashFlow:
 
     Parameters
     ----------
-    parent : Portfolio
-        Parent Portfolio instance.
+    parent : Portfolio or None, default None
+        Omit for a standalone Monte Carlo forecast.
+    frequency : str, optional
+        Frequency of cash flows. Default is "none".
+    initial_investment : float, optional
+        Initial investment amount. Default is 1000.0.
+    time_series_dic : dict, optional
+        Dictionary with dates and cash flow values. Default is empty dict.
+    time_series_discounted_values : bool, optional
+        If True, values in time_series_dic are considered as discounted (PV). Default is False.
     """
 
     NAME = "cash_flow"
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         frequency: str | None = "none",
         initial_investment: float = 1000.0,
         time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
-    ):
-        """
-        Initialize the CashFlow strategy.
-
-        Parameters
-        ----------
-        parent : Portfolio
-            The parent Portfolio instance.
-        frequency : str, optional
-            Frequency of cash flows. Default is "none".
-        initial_investment : float, optional
-            Initial investment amount. Default is 1000.0.
-        time_series_dic : dict, optional
-            Dictionary with dates and cash flow values. Default is empty dict.
-        time_series_discounted_values : bool, optional
-            If True, values in time_series_dic are considered as discounted (PV). Default is False.
-        """
+    ) -> None:
         self.parent = parent
         self._frequency = frequency
         self._initial_investment = initial_investment
@@ -100,7 +92,7 @@ class CashFlow:
         Initial investment (FV) amount at the start of the calculation period.
 
         For historical backtesting, this is the investment at `first_date`.
-        For Monte Carlo simulations, this is the investment at `last_date`.
+        A Monte Carlo forecast opens one month before its first simulated return.
         Initial investment must be positive.
 
         Returns
@@ -193,8 +185,23 @@ class IndexationStrategy(CashFlow):
 
     Parameters
     ----------
-    parent : Portfolio
-        Parent Portfolio instance.
+    parent : Portfolio or None, default None
+        Omit for a standalone Monte Carlo forecast.
+    frequency : str, optional
+        Frequency of cash flows. Default is "none".
+    initial_investment : float, optional
+        Initial investment amount. Default is 1000.0.
+    time_series_dic : dict, optional
+        Dictionary with dates and cash flow values. Default is empty dict.
+    time_series_discounted_values : bool, optional
+        If True, values in time_series_dic are considered as discounted (PV). Default is False.
+    amount : float, optional
+        Amount of regular cash flow. Negative for withdrawals, positive for contributions. Default is 0.
+        The frequency of withdrawals or contributions is determined by the `frequency` parameter.
+    indexation : str or float, optional
+        Annual effective growth rate of payments. With no inflation series,
+        None uses ``settings.DEFAULT_DISCOUNT_RATE``. The value ``"inflation"``
+        requires portfolio inflation data.
 
     Examples
     --------
@@ -218,35 +225,14 @@ class IndexationStrategy(CashFlow):
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         frequency: str | None = "none",
         initial_investment: float = 1000.0,
         time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
         amount: float = 0,
         indexation: str | float | None = None,
-    ):
-        """
-        Initialize the IndexationStrategy.
-
-        Parameters
-        ----------
-        parent : Portfolio
-            The parent Portfolio instance.
-        frequency : str, optional
-            Frequency of cash flows. Default is "none".
-        initial_investment : float, optional
-            Initial investment amount. Default is 1000.0.
-        time_series_dic : dict, optional
-            Dictionary with dates and cash flow values. Default is empty dict.
-        time_series_discounted_values : bool, optional
-            If True, values in time_series_dic are considered as discounted (PV). Default is False.
-        amount : float, optional
-            Amount of regular cash flow. Negative for withdrawals, positive for contributions. Default is 0.
-            The frequency of withdrawals or contributions is determined by the `frequency` parameter.
-        indexation : str or float, optional
-            Indexation rate (CAGR). Can be 'inflation' (if portfolio has inflation data) or a float value. Default is None.
-        """
+    ) -> None:
         super().__init__(
             parent,
             frequency=frequency,
@@ -258,10 +244,10 @@ class IndexationStrategy(CashFlow):
         self._amount = amount
         self.indexation = indexation
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         dic = {
             "Strategy name": self.NAME,
-            "Portfolio symbol": self.parent.symbol,
+            "Portfolio symbol": getattr(self.parent, "symbol", "standalone"),
             "Cash flow initial investment": self.initial_investment,
             "Cash flow frequency": self.frequency,
             "Cash flow strategy": self.NAME,
@@ -317,8 +303,8 @@ class PercentageStrategy(CashFlow):
 
     Parameters
     ----------
-    parent : Portfolio
-        The parent Portfolio instance.
+    parent : Portfolio or None, default None
+        Omit for a standalone Monte Carlo forecast.
     frequency : str, optional
         Frequency of cash flows. Default is "none".
     initial_investment : float, optional
@@ -350,13 +336,13 @@ class PercentageStrategy(CashFlow):
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         frequency: str | None = "none",
         initial_investment: float = 1000.0,
         time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
         percentage: float = 0.0,
-    ):
+    ) -> None:
         super().__init__(
             parent,
             frequency=frequency,
@@ -367,10 +353,10 @@ class PercentageStrategy(CashFlow):
         self.portfolio = self.parent
         self._percentage = percentage
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         dic = {
             "Strategy name": self.NAME,
-            "Portfolio symbol": self.parent.symbol,
+            "Portfolio symbol": getattr(self.parent, "symbol", "standalone"),
             "Cash flow initial investment": self.initial_investment,
             "Cash flow frequency": self.frequency,
             "Cash flow strategy": self.NAME,
@@ -409,8 +395,8 @@ class TimeSeriesStrategy(CashFlow):
 
     Parameters
     ----------
-    parent : Portfolio
-        The parent Portfolio instance.
+    parent : Portfolio or None, default None
+        Omit for a standalone Monte Carlo forecast.
     initial_investment : float, optional
         Initial investment amount. Default is 0.
     time_series_dic : dict, optional
@@ -450,11 +436,11 @@ class TimeSeriesStrategy(CashFlow):
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         initial_investment: float = 0,
         time_series_dic: dict | None = None,
         time_series_discounted_values: bool = True,
-    ):
+    ) -> None:
         super().__init__(
             parent,
             frequency="none",
@@ -464,10 +450,10 @@ class TimeSeriesStrategy(CashFlow):
         )
         self.portfolio = self.parent
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         dic = {
             "Strategy name": self.NAME,
-            "Portfolio symbol": self.portfolio.symbol,
+            "Portfolio symbol": getattr(self.parent, "symbol", "standalone"),
             "Cash flow initial investment": self.initial_investment,
             "Cash flow strategy": self.NAME,
         }
@@ -489,8 +475,8 @@ class VanguardDynamicSpending(PercentageStrategy):
 
     Parameters
     ----------
-    parent : Portfolio
-        The parent Portfolio instance.
+    parent : Portfolio or None, default None
+        Omit for a standalone Monte Carlo forecast.
     initial_investment : float, optional
         Initial investment amount. Default is 1000.0.
     time_series_dic : dict, optional
@@ -538,7 +524,7 @@ class VanguardDynamicSpending(PercentageStrategy):
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         initial_investment: float = 1000.0,
         time_series_dic: dict | None = None,
         time_series_discounted_values: bool = False,
@@ -548,12 +534,7 @@ class VanguardDynamicSpending(PercentageStrategy):
         floor_ceiling: tuple[float, float] | None = None,
         adjust_floor_ceiling: bool = False,
         indexation: str | float | None = None,
-    ):
-        """
-        Initialize the VanguardDynamicSpending strategy.
-
-
-        """
+    ) -> None:
         super().__init__(
             parent=parent,
             frequency="year",
@@ -569,10 +550,10 @@ class VanguardDynamicSpending(PercentageStrategy):
         self.adjust_floor_ceiling = adjust_floor_ceiling
         self.indexation = indexation
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         dic = {
             "Strategy name": self.NAME,
-            "Portfolio symbol": self.parent.symbol,
+            "Portfolio symbol": getattr(self.parent, "symbol", "standalone"),
             "Cash flow initial investment": self.initial_investment,
             "Cash flow frequency": self.frequency,
             "Cash flow strategy": self.NAME,
@@ -828,8 +809,8 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
 
     Parameters
     ----------
-    parent : Portfolio
-        The parent Portfolio instance.
+    parent : Portfolio or None, default None
+        Omit for a standalone Monte Carlo forecast.
     frequency : str, optional
         Frequency of cash flows. Default is "year".
     initial_investment : float, optional
@@ -877,7 +858,7 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         frequency: str | None = "year",
         initial_investment: float = 1000.0,
         time_series_dic: dict | None = None,
@@ -885,7 +866,7 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         amount: float = 0.0,
         indexation: str | float | None = None,
         crash_threshold_reduction: list[tuple[float, float]] | None = None,
-    ):
+    ) -> None:
         super().__init__(
             parent=parent,
             frequency=frequency,
@@ -901,10 +882,10 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         self._crash_threshold_reduction = crash_threshold_reduction
         self._crash_threshold_reduction_series = self.make_series_from_list(self.crash_threshold_reduction)
 
-    def __repr__(self):
+    def __repr__(self) -> str:
         dic = {
             "Strategy name": self.NAME,
-            "Portfolio symbol": self.parent.symbol,
+            "Portfolio symbol": getattr(self.parent, "symbol", "standalone"),
             "Cash flow initial investment": self.initial_investment,
             "Cash flow frequency": self.frequency,
             "Cash flow strategy": self.NAME,
