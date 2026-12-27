@@ -1,6 +1,7 @@
 """Standalone DCF ownership, draw reuse and result freshness."""
 
 from collections.abc import Callable
+from operator import attrgetter, methodcaller
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -197,14 +198,14 @@ def test_dated_flows_follow_the_horizon(flat_mc: ok.MonteCarlo) -> None:
 @pytest.mark.parametrize(
     "operation",
     [
-        lambda dcf: dcf.wealth_index("fv"),
-        lambda dcf: dcf.cash_flow_ts("fv"),
-        lambda dcf: dcf.irr(),
-        lambda dcf: dcf.wealth_index_fv_with_assets,
-        lambda dcf: dcf.survival_date_hist(),
-        lambda dcf: dcf.survival_period_hist(),
-        lambda dcf: dcf.initial_investment_pv,
-        lambda dcf: dcf.plot_forecast_monte_carlo(backtest=True),
+        methodcaller("wealth_index", "fv"),
+        methodcaller("cash_flow_ts", "fv"),
+        methodcaller("irr"),
+        attrgetter("wealth_index_fv_with_assets"),
+        methodcaller("survival_date_hist"),
+        methodcaller("survival_period_hist"),
+        attrgetter("initial_investment_pv"),
+        methodcaller("plot_forecast_monte_carlo", backtest=True),
     ],
 )
 def test_standalone_dcf_requires_history(
@@ -339,3 +340,36 @@ def test_in_place_drawdown_rule_edits_refresh_payments(flat_mc: ok.MonteCarlo) -
     assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-6, -10]
     strategy.crash_threshold_reduction[0] = (0.20, 0.50)
     assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-5, -10]
+
+
+@pytest.mark.parametrize("in_place", [False, True], ids=["replace", "in-place"])
+def test_invalid_payment_date_preserves_the_last_valid_schedule(flat_mc: ok.MonteCarlo, in_place: bool) -> None:
+    dcf = ok.PortfolioDCF(mc=flat_mc, discount_rate=0)
+    strategy = ok.TimeSeriesStrategy(initial_investment=1_000, time_series_dic={"2027-03": 100})
+    dcf.cashflow_parameters = strategy
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_100
+    if in_place:
+        strategy.time_series_dic["2027-13"] = -500
+        with pytest.raises(ValueError):
+            dcf.monte_carlo_cash_flow("fv")
+    else:
+        with pytest.raises(ValueError):
+            strategy.time_series_dic = {"2027-04": 200, "2027-13": -500}
+    assert strategy.time_series_dic == {"2027-03": 100}
+    assert dcf.monte_carlo_cash_flow("fv").iloc[2, 0] == 100
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_100
+    strategy.time_series_dic["2027-03"] = 50
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_050
+
+
+def test_invalid_in_place_drawdown_rule_preserves_valid_schedule(flat_mc: ok.MonteCarlo) -> None:
+    flat_mc.monte_carlo_returns_ts.iloc[0, 0] = -0.25
+    dcf = ok.PortfolioDCF(mc=flat_mc, discount_rate=0)
+    strategy = ok.CutWithdrawalsIfDrawdown(amount=-10, indexation=0, frequency="month")
+    dcf.cashflow_parameters = strategy
+    previous = dcf.monte_carlo_cash_flow("fv")
+    strategy.crash_threshold_reduction.append((0.2, 1.5))
+    with pytest.raises(ValueError, match="crash_threshold_reduction"):
+        dcf.monte_carlo_wealth()
+    assert strategy.crash_threshold_reduction == [(0.20, 0.40), (0.50, 1)]
+    pd.testing.assert_frame_equal(dcf.monte_carlo_cash_flow("fv"), previous)

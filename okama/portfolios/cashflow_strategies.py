@@ -124,43 +124,38 @@ class CashFlow:
 
         Examples
         --------
-        >>> import matplotlib.pyplot as plt
-
-        >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")  # create Portfolio with default parameters
-        >>> # create simple dictionary with cash flow amounts and dates
-        >>> d = {"2018-02": 2_000, "2024-03": -4_000}
-        >>> ts = ok.TimeSeriesStrategy(pf)  # create TimeSeresStrategy linked to the portfolio
-        >>> ts.extra_cashflow_ts = d  # set dated withdrawals and contributions
-        >>> ts.initial_investment = 1_000  # add initial investments size (optional)
-        >>> # Assign the strategy to Portfolio
-        >>> pf.dcf.cashflow_parameters = ts
-        >>> # Plot wealth index with cash flow
-        >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
-        >>> plt.show()
+        >>> ts = ok.TimeSeriesStrategy(initial_investment=1_000)
+        >>> ts.extra_cashflow_ts = {"2027-03": 100, "2027-10": -50}
+        >>> ts.time_series_dic["2027-03"]
+        100
         """
         return self._time_series_dic
 
     @time_series_dic.setter
-    def time_series_dic(self, time_series_dic):
-        self._clear_cf_cache()
-        if isinstance(time_series_dic, dict):
-            self._time_series_dic = time_series_dic
-        else:
+    def time_series_dic(self, time_series_dic: dict) -> None:
+        if not isinstance(time_series_dic, dict):
             raise TypeError("time_series_dic must be a dictionary.")
-        self._make_series_from_dic()
+        self._make_series_from_dic(time_series_dic)
+        self._clear_cf_cache()
 
     extra_cashflow_ts = time_series_dic
 
-    def _make_series_from_dic(self) -> None:
-        payments = pd.Series(self._time_series_dic, dtype=float, name="cashflow_ts")
+    def _make_series_from_dic(self, schedule: dict | None = None) -> None:
+        schedule = self._time_series_dic if schedule is None else schedule
+        payments = pd.Series(schedule, dtype=float, name="cashflow_ts")
         payments.index = pd.to_datetime(payments.index).to_period("M")
         self.time_series = payments.sort_index()
-        self._applied_payments = self._time_series_dic.copy()
+        self._time_series_dic = schedule
+        self._applied_payments = schedule.copy()
 
     def _refresh_schedules(self) -> None:
         """Rebuild only after dictionary edits so direct Series edits survive."""
         if self._time_series_dic != self._applied_payments:
-            self._make_series_from_dic()
+            try:
+                self._make_series_from_dic()
+            except (TypeError, ValueError, OverflowError):
+                self._time_series_dic = self._applied_payments.copy()
+                raise
 
     def _set_indexation(self, indexation: str | float | None) -> None:
         if indexation is None or indexation == "inflation":
@@ -937,8 +932,7 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
 
         Examples
         --------
-        >>> pf = ok.Portfolio(["SPY.US", "BND.US"], weights=[0.6, 0.4], ccy="USD")
-        >>> strategy = ok.CutWithdrawalsIfDrawdown(parent=pf)
+        >>> strategy = ok.CutWithdrawalsIfDrawdown()
         >>> strategy.crash_threshold_reduction = [(0.05, 0.20), (0.10, 0.40), (0.20, 0.50), (0.30, 1.0)]
         >>> strategy.crash_threshold_reduction
         [(0.05, 0.2), (0.1, 0.4), (0.2, 0.5), (0.3, 1.0)]
@@ -967,7 +961,11 @@ class CutWithdrawalsIfDrawdown(IndexationStrategy):
         super()._refresh_schedules()
         rules = self.crash_threshold_reduction
         if tuple(rules) != self._applied_rules:
-            self.crash_threshold_reduction = rules
+            try:
+                self.crash_threshold_reduction = rules
+            except (TypeError, ValueError, OverflowError):
+                self._crash_threshold_reduction = list(self._applied_rules)
+                raise
 
     def _calculate_withdrawal_size(self, drawdown: float, withdrawal_without_drawdowns: float) -> float:
         """

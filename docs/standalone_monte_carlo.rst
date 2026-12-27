@@ -104,6 +104,10 @@ To give just one scenario a different set of paths, assign a new standalone
 simulation to ``drawdown.mc``. The saving scenario keeps using the original
 simulation. A portfolio-backed DCF can only use its own simulation.
 
+Use a shared simulation from one thread at a time. The simulation, its return
+table and DCF results are mutable. For parallel comparisons, give each worker
+its own simulation with the same model, start month and integer seed.
+
 Cash flows are positive for deposits and negative for withdrawals. The default
 strategy starts with 1,000 and has no scheduled payments.
 ``VanguardDynamicSpending`` and ``CutWithdrawalsIfDrawdown`` only allow
@@ -135,8 +139,10 @@ discounting unless a row specifies a different assumption.
      - A 25% January loss reduces the payments to 6 and leaves 678.
        A flat path still ends at 880.
 
-Edit ``time_series_dic`` or ``crash_threshold_reduction`` in place to change a
-schedule. The next Monte Carlo calculation uses the updated values.
+Assign a new ``time_series_dic`` or ``crash_threshold_reduction`` to validate
+the schedule immediately. In-place edits are checked on the next Monte Carlo
+calculation. If a date cannot be parsed or a reduction exceeds 100%, the
+operation raises an error and the strategy retains its last valid schedule.
 Dated payments outside the simulated months stay on the schedule and take
 effect when the horizon includes them.
 
