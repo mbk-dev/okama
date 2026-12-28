@@ -10,7 +10,7 @@ from matplotlib.axes import Axes
 from scipy import optimize
 
 import okama.portfolios.core as core
-import okama.portfolios.mc as mc
+import okama.portfolios.mc as mc_module
 import okama.portfolios.cashflow_strategies as cf
 import okama.portfolios.dcf_calculations as dcf_calculations
 from okama import settings
@@ -49,30 +49,39 @@ class WithdrawalGoal:
 
 class PortfolioDCF:
     """
-    Discounted cash flow (DCF) methods for a `Portfolio`.
-
-    This class is available via `Portfolio.dcf`.
+    Calculate cash flows for a portfolio or a standalone Monte Carlo simulation.
 
     Parameters
     ----------
-    parent : Portfolio
-        Parent `Portfolio` instance.
+    parent : Portfolio or None, default None
+        Source of historical returns and an attached simulation via ``portfolio.dcf``.
+        Supply exactly one of ``parent`` and ``mc``.
     discount_rate : float or None, default None
-        Annual effective discount rate used to calculate present values (PV).
-        If None and the portfolio has inflation data, the geometric mean of inflation is used.
-        Otherwise, `settings.DEFAULT_DISCOUNT_RATE` is used.
+        Annual effective rate for present values. Defaults to historical inflation
+        CAGR when available, otherwise ``settings.DEFAULT_DISCOUNT_RATE``.
+    mc : MonteCarlo or None, default None
+        Standalone simulation. Multiple DCFs can share its return paths while
+        keeping their own strategies, rates and results.
 
     Examples
     --------
-    >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")
-    >>> pf.dcf.wealth_index(discounting="fv").head()
+    >>> mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), period=1, mc_number=3)
+    >>> forecast = ok.PortfolioDCF(mc=mc, discount_rate=0.04)
+    >>> forecast.monte_carlo_wealth().shape
+    (13, 3)
     """
 
     def __init__(
         self,
-        parent: core.Portfolio,
+        parent: core.Portfolio | None = None,
         discount_rate: float | None = None,
-    ):
+        *,
+        mc: mc_module.MonteCarlo | None = None,
+    ) -> None:
+        if (parent is None) == (mc is None):
+            raise ValueError("Provide exactly one of parent or mc.")
+        if parent is not None and not isinstance(parent, core.Portfolio):
+            raise TypeError("parent must be a Portfolio. Pass a standalone MonteCarlo as mc=mc.")
         self.parent = parent
         self.discount_rate = discount_rate
         self._wealth_index_fv = pd.DataFrame(dtype=float)
@@ -81,12 +90,29 @@ class PortfolioDCF:
         self._cash_flow_fv = pd.Series(dtype=float, name="cash_flow_fv")
         self._historical_payments: pd.Series | None = None
         self._mc_results_state: tuple | None = None
-        self.mc = mc.MonteCarlo(self)
+        self.mc = mc if mc is not None else mc_module.MonteCarlo(self)
         self._cashflow_parameters: cf.CashFlow | None = cf.IndexationStrategy(parent=parent)
 
-    def __repr__(self):
+    @property
+    def mc(self) -> mc_module.MonteCarlo:
+        """Simulation for this DCF. Replacing a standalone source affects only this scenario."""
+        return self._mc
+
+    @mc.setter
+    def mc(self, value: mc_module.MonteCarlo) -> None:
+        if not isinstance(value, mc_module.MonteCarlo):
+            raise TypeError("mc must be a MonteCarlo instance.")
+        if self.parent is None and value.parent is not None:
+            raise ValueError("mc must be a standalone MonteCarlo without a portfolio.")
+        if self.parent is not None and value.parent is not self:
+            raise ValueError("A portfolio DCF requires its own MonteCarlo instance.")
+        self._mc = value
+        # Two simulations can have the same revision but different paths.
+        self._mc_results_state = None
+
+    def __repr__(self) -> str:
         dic = {
-            "Portfolio symbol": self.parent.symbol,
+            "Portfolio symbol": getattr(self.parent, "symbol", "standalone"),
             "Monte Carlo distribution": self.mc.distribution,
             "Monte Carlo period": self.mc.period,
             "Cash flow strategy": self.cashflow_parameters.NAME if hasattr(self.cashflow_parameters, "NAME") else None,
@@ -96,18 +122,11 @@ class PortfolioDCF:
 
     @property
     def discount_rate(self) -> float:
-        """
-        Annual effective discount rate for portfolio cash flow.
-
-        Returns
-        -------
-        float
-            Cash flow discount rate.
-        """
+        """Annual effective discount rate for this DCF."""
         return self._discount_rate
 
     @discount_rate.setter
-    def discount_rate(self, discount_rate: float | None):
+    def discount_rate(self, discount_rate: float | None) -> None:
         self._wealth_index_fv = pd.DataFrame()
         self._cash_flow_fv = pd.DataFrame()
         self._monte_carlo_wealth_fv = pd.DataFrame()
@@ -130,15 +149,14 @@ class PortfolioDCF:
 
     @cashflow_parameters.setter
     def cashflow_parameters(self, cashflow_parameters: cf.CashFlow | None) -> None:
-        if isinstance(cashflow_parameters, cf.CashFlow):
-            if self.parent is not None and cashflow_parameters.parent is None:
-                raise ValueError("A portfolio DCF requires a strategy built with a portfolio.")
-            self._cashflow_parameters = cashflow_parameters
-            self.cashflow_parameters._clear_cf_cache()
-        elif cashflow_parameters is None:
-            self._cashflow_parameters = cashflow_parameters
-        else:
-            raise TypeError("cashflow_parameters must be a CashFlow instance or None")
+        if cashflow_parameters is not None:
+            if not isinstance(cashflow_parameters, cf.CashFlow):
+                raise TypeError("cashflow_parameters must be a CashFlow instance or None")
+            if (self.parent is None) != (cashflow_parameters.parent is None):
+                raise ValueError("The strategy and DCF must both use a portfolio or both be standalone.")
+            cashflow_parameters._clear_cf_cache()
+        self._cashflow_parameters = cashflow_parameters
+        self._mc_results_state = None
 
     def set_mc_parameters(
         self,
@@ -147,56 +165,35 @@ class PortfolioDCF:
         period: int = 1,
         mc_number: int = 100,
         seed: int | None = None,
-    ):
+    ) -> None:
         """
-        Add Monte Carlo simulation parameters to PortfolioDCF.
+        Set the distribution, horizon and seed for the simulation.
+
+        A standalone update replaces the complete model for every DCF sharing
+        this simulation. It preserves the start month. With a portfolio, missing
+        distribution parameters are fitted to history.
 
         Parameters
         ----------
         distribution : {'norm', 'lognorm', 't'}, default 'norm'
-            Distribution used to generate random rates of return:
-
-            - 'norm' for normal distribution
-            - 'lognorm' for lognormal distribution
-            - 't' for Student's t-distribution
-
+            Monthly return distribution.
         distribution_parameters : tuple or None, default None
-            Distribution parameters to generate random rate of return.
-            (mean, standard deviation) for normal distribution.
-            (shape, loc, scale) for lognormal distribution.
-            (df, loc, scale) for Student distribution.
-            Use None for any element to let SciPy estimate it via the distribution `.fit()` method
-            (for example, `(3, None, None)` for Student's t-distribution with df=3 and auto loc/scale).
-
+            Monthly parameters as described in `MonteCarlo`.
         period : int, default 1
-            Forecast period for portfolio wealth index time series (in years).
-
+            Forecast horizon in years.
         mc_number : int, default 100
-            Number of random wealth indexes to generate with Monte Carlo simulation.
-
+            Number of paths.
         seed : int or None, default None
-            Random seed for reproducible Monte Carlo draws. If None, each
-            regeneration draws fresh randomness.
+            Random seed for reproducible draws.
 
         Examples
         --------
-        >>> import matplotlib.pyplot as plt
-
-        >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")  # create Portfolio with default parameters
-        >>> # Set Monte Carlo parameters
-        >>> pf.dcf.set_mc_parameters(distribution="lognorm", period=10, mc_number=100)
-        >>> # Set the cash flow strategy. It's required to generate random wealth indexes.
-        >>> ind = ok.IndexationStrategy(pf)  # create IndexationStrategy linked to the portfolio
-        >>> ind.initial_investment = 10_000  # add initial investments size
-        >>> ind.frequency = "year"  # set cash flow frequency
-        >>> ind.amount = -1_500  # set withdrawal size
-        >>> ind.indexation = "inflation"
-        >>> # Assign the strategy to Portfolio
-        >>> pf.dcf.cashflow_parameters = ind
-        >>> # Plot wealth index with cash flow
-        >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
-        >>> plt.show()
+        >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")
+        >>> pf.dcf.set_mc_parameters(distribution="t", distribution_parameters=(3, None, None))
         """
+        if self.parent is None:
+            self.mc._set_standalone_parameters(distribution, distribution_parameters, period, mc_number, seed)
+            return
         self.mc.distribution = distribution
         self.mc.distribution_parameters = distribution_parameters
         self.mc.period = period
@@ -215,6 +212,11 @@ class PortfolioDCF:
             self._wealth_index_fv = pd.DataFrame(dtype=float)
             self._cash_flow_fv = pd.Series(dtype=float, name="cash_flow_fv")
             self._historical_payments = payments.copy()
+
+    def _require_portfolio(self) -> core.Portfolio:
+        if self.parent is None:
+            raise ValueError("This operation requires a portfolio with historical data.")
+        return self.parent
 
     def wealth_index(
         self, discounting: Literal["fv", "pv"], include_negative_values: bool = False
@@ -260,22 +262,23 @@ class PortfolioDCF:
         >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
         >>> plt.show()
         """
+        portfolio = self._require_portfolio()
         self._refresh_historical_schedules()
         if self._wealth_index_fv.empty:
-            df = self.parent._add_inflation()
-            infl_symbol = self.parent.inflation if hasattr(self.parent, "inflation") else None
+            df = portfolio._add_inflation()
+            infl_symbol = getattr(portfolio, "inflation", None)
             df = dcf_calculations.get_wealth_indexes_fv_with_cashflow(
                 ror=df,
-                portfolio_symbol=self.parent.symbol,
+                portfolio_symbol=portfolio.symbol,
                 inflation_symbol=infl_symbol,
                 cashflow_parameters=self.cashflow_parameters,
                 task="backtest",
             )
-            self._wealth_index_fv = self.parent._make_df_if_series(df)
+            self._wealth_index_fv = portfolio._make_df_if_series(df)
         wealth_index_fv = self._wealth_index_fv.copy()
         if not include_negative_values:
-            wealth_index_fv_s = dcf_calculations.remove_negative_values(self._wealth_index_fv[self.parent.name])
-            wealth_index_fv[self.parent.name] = wealth_index_fv_s.fillna(0)
+            wealth_index_fv_s = dcf_calculations.remove_negative_values(self._wealth_index_fv[portfolio.name])
+            wealth_index_fv[portfolio.name] = wealth_index_fv_s.fillna(0)
         if discounting.lower() == "fv":
             return wealth_index_fv
         elif discounting.lower() == "pv":
@@ -318,19 +321,19 @@ class PortfolioDCF:
         >>> pf.dcf.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=True).plot()
         >>> plt.show()
         """
+        portfolio = self._require_portfolio()
         self._refresh_historical_schedules()
         if self._cash_flow_fv.empty:
-            df = self.parent.ror
             self._cash_flow_fv = dcf_calculations.get_cash_flow_fv(
-                ror=df,
-                portfolio_symbol=self.parent.symbol,
+                ror=portfolio.ror,
+                portfolio_symbol=portfolio.symbol,
                 cashflow_parameters=self.cashflow_parameters,
                 task="backtest",
             )
         cash_flow_fv = self._cash_flow_fv.copy()
         if remove_if_wealth_index_negative:
             wealth_index = self.wealth_index(discounting="fv", include_negative_values=False)
-            condition = wealth_index[self.parent.name] == 0
+            condition = wealth_index[portfolio.name] == 0
             cash_flow_fv[condition] = 0
         if discounting.lower() == "fv":
             return cash_flow_fv
@@ -371,20 +374,21 @@ class PortfolioDCF:
         ...     pf, initial_investment=1_000_000, time_series_dic={"2022-12": 650_000}, time_series_discounted_values=False)
         >>> pf.dcf.irr(), pf.dcf.irr(real=True)  # about 9.53% nominal and 0.36% real
         """
+        portfolio = self._require_portfolio()
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
 
         price_index = None
         if real:
-            if not hasattr(self.parent, "inflation_ts"):
+            if not hasattr(portfolio, "inflation_ts"):
                 raise ValueError("Real IRR is not defined. Set inflation=True in Portfolio to calculate it.")
-            inflation = self.parent.inflation_ts.reindex(self.parent.ror.index).to_numpy()
+            inflation = portfolio.inflation_ts.reindex(portfolio.ror.index).to_numpy()
             if not np.isfinite(inflation).all() or np.any(inflation <= -1):
                 raise ValueError("Real IRR requires valid inflation data for every portfolio month.")
             price_index = (1 + inflation).cumprod()
 
         cash_flow = self.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=False)
-        cash_flow = cash_flow.reindex(self.parent.ror.index).fillna(0.0).to_frame(self.parent.symbol)
+        cash_flow = cash_flow.reindex(portfolio.ror.index).fillna(0.0).to_frame(portfolio.symbol)
         wealth = self.wealth_index(discounting="fv", include_negative_values=True)
         initial = self.cashflow_parameters.initial_investment
         return float(dcf_calculations.irr_from_wealth(wealth, cash_flow, initial, price_index)[0])
@@ -420,8 +424,9 @@ class PortfolioDCF:
         >>> pf.dcf.wealth_index_fv_with_assets.plot()
         >>> plt.show()
         """
+        portfolio = self._require_portfolio()
         self._refresh_historical_schedules()
-        ls = [self.parent.ror, self.parent.assets_ror]
+        ls = [portfolio.ror, portfolio.assets_ror]
         ror_df = pd.concat(ls, axis=1, join="inner")
         wealth_df = dcf_calculations.get_historical_wealth_with_assets(
             ror_df, self.cashflow_parameters, self.discount_rate
@@ -432,9 +437,9 @@ class PortfolioDCF:
                 axis=0,
                 args=(None, None, self.cashflow_parameters, "backtest"),
             )
-        if hasattr(self.parent, "inflation"):
+        if hasattr(portfolio, "inflation"):
             inflation_wi = helpers.Frame.get_wealth_indexes(
-                ror=self.parent.inflation_ts, initial_amount=self.cashflow_parameters.initial_investment
+                ror=portfolio.inflation_ts, initial_amount=self.cashflow_parameters.initial_investment
             )
             wealth_df = pd.concat([wealth_df, inflation_wi], axis=1, join="inner")
         return wealth_df
@@ -532,18 +537,17 @@ class PortfolioDCF:
         >>> pf.dcf.initial_investment_pv
         6574.643143611553
         """
+        portfolio = self._require_portfolio()
         if hasattr(self.cashflow_parameters, "initial_investment"):
             monthly_discount_rate = (1 + self.discount_rate) ** (1 / settings._MONTHS_PER_YEAR) - 1
-            return (
-                self.cashflow_parameters.initial_investment / (1.0 + monthly_discount_rate) ** self.parent.ror.shape[0]
-            )
+            return self.cashflow_parameters.initial_investment / (1.0 + monthly_discount_rate) ** portfolio.ror.shape[0]
         else:
             return None
 
     @property
     def initial_investment_fv(self) -> float | None:
         """
-        The future value (FV) of the initial investments at the historical first date.
+        Opening investment in future-value units for the selected strategy.
 
         When the `initial_investment` parameter is not defined, `initial_investment_fv` is set to None.
 
@@ -613,8 +617,7 @@ class PortfolioDCF:
                     type(parameters),
                     signature,
                     self.discount_rate,
-                    self.parent.first_date,
-                    self.parent.last_date,
+                    (self.parent.first_date, self.parent.last_date) if self.parent is not None else None,
                 )
             except (TypeError, RecursionError):
                 pass
@@ -634,14 +637,11 @@ class PortfolioDCF:
         self, discounting: Literal["fv", "pv"] = "fv", include_negative_values: bool = True
     ) -> pd.DataFrame:
         """
-        Calculate portfolio random wealth indexes with cash flows (withdrawals/contributions) using Monte Carlo simulation.
+        Calculate monthly wealth with withdrawals or contributions for each simulated path.
 
-        Monte Carlo simulation generates n random monthly time series.
-        Each wealth index is calculated with rate of return time series of a given distribution.
-
-        First date of forecasted returns is portfolio last_date.
-        First value for the forecasted wealth indexes is the last historical portfolio index value. It is useful
-        for a chart with historical wealth index and forecasted values.
+        The opening balance is the strategy's initial investment, dated one month
+        before the first simulated return. The first return month is ``start``
+        for a standalone forecast or the last historical month of a portfolio.
 
         Parameters
         ----------
@@ -700,12 +700,10 @@ class PortfolioDCF:
         self, discounting: Literal["fv", "pv"], remove_if_wealth_index_negative: bool = True
     ) -> pd.DataFrame:
         """
-        Calculate portfolio random cash flow (withdrawals/contributions) time series by Monte Carlo simulation.
+        Calculate monthly cash flows for each simulated path.
 
-        Monte Carlo simulation generates n random monthly time series of cash flows.
-        Each cash flow time series corresponds to a wealth index calculated with rate of return time series of a given distribution.
-
-        First date of forecasted returns is portfolio last_date.
+        Rows align with the simulated returns. The extra opening row of the
+        wealth table has no corresponding cash flow in this result.
 
         Parameters
         ----------
@@ -777,7 +775,7 @@ class PortfolioDCF:
         Parameters
         ----------
         backtest : bool, default True
-            Include historical wealth index if True.
+            Include historical wealth if True. Standalone forecasts require ``backtest=False``.
 
         figsize : tuple of (float, float), default None
             Figure size (width, height) in inches. If None, matplotlib defaults are used.
@@ -843,10 +841,10 @@ class PortfolioDCF:
 
     def monte_carlo_survival_period(self, threshold: float = 0) -> pd.Series:
         """
-        Generate a survival period distribution for a portfolio with cash flows by Monte Carlo simulation.
+        Return years of survival for each simulated path, rounded to one decimal.
 
-        Analyzing the result, finding "min", "max" and percentiles it's possible to see for how long
-        will last the investment strategy - possible longevity period.
+        Standalone forecasts start at the opening balance, one month before
+        the first return. Portfolio forecasts start at the last historical date.
 
         Parameters
         ----------
@@ -888,7 +886,7 @@ class PortfolioDCF:
         """
         s2 = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
         dates: pd.Series = helpers.Frame.get_survival_date(s2, self.discount_rate, threshold)
-        first_date = self.parent.last_date
+        first_date = self.parent.last_date if self.parent is not None else s2.index[0].to_timestamp(freq="M")
         if (
             not dates.empty
             and not dates.isna().any()
