@@ -68,3 +68,49 @@ def test_finplan_accepts_indexation_withdrawal_exceeding_strategy_opening_balanc
     assert strategy.initial_investment == 1000.0
     assert (plan.monte_carlo_wealth().iloc[-1] == 6000.0).all()
     assert plan.probability_of_success() == 1.0
+
+
+def test_forecast_preserves_direct_series_edit(equity_portfolio: ok.Portfolio) -> None:
+    plan = _forecast_plan(equity_portfolio)
+    plan.run_monte_carlo()
+    strategy = plan.stages[0].cashflow_parameters
+    strategy.time_series.iloc[0] = -125.0
+    plan.run_monte_carlo()
+    assert (plan.monte_carlo_cash_flow().iloc[-1] == -125.0).all()
+    assert (plan.monte_carlo_wealth().iloc[-1] == 875.0).all()
+
+
+def test_backtest_preserves_direct_series_edit(equity_portfolio: ok.Portfolio) -> None:
+    strategy = ok.TimeSeriesStrategy(equity_portfolio, time_series_dic={"2020-03": -100.0})
+    stage = ok.FinPlanStage(equity_portfolio, period=1, cashflow_parameters=strategy)
+    plan = ok.FinPlan(stages=[stage], initial_investment=1000.0, discount_rate=0.0)
+    assert plan.cash_flow_ts(first_date="2020-01").iloc[2] == -100.0
+    strategy.time_series.iloc[0] = -125.0
+    assert plan.cash_flow_ts(first_date="2020-01").iloc[2] == -125.0
+
+
+def test_forecast_applies_edited_drawdown_rule(equity_portfolio: ok.Portfolio) -> None:
+    strategy = ok.CutWithdrawalsIfDrawdown(equity_portfolio, frequency="month", amount=-10, indexation=0)
+    stage = ok.FinPlanStage(equity_portfolio, period=1, cashflow_parameters=strategy)
+    plan = ok.FinPlan(stages=[stage], initial_investment=1000, mc_number=2, discount_rate=0)
+    paths = pd.DataFrame(0.0, index=plan.stage_month_indices[0], columns=[0, 1])
+    paths.iloc[0, 0] = -0.25
+    plan.run_monte_carlo(return_paths=[paths])
+    assert plan.monte_carlo_cash_flow().iloc[0].tolist() == [-6, -10]
+    strategy.crash_threshold_reduction[0] = (0.20, 0.50)
+    plan.run_monte_carlo()
+    assert plan.monte_carlo_cash_flow().iloc[0].tolist() == [-5, -10]
+
+
+@pytest.mark.parametrize("backtest", [False, True])
+def test_plan_rejects_invalid_drawdown_edit(equity_portfolio: ok.Portfolio, backtest: bool) -> None:
+    strategy = ok.CutWithdrawalsIfDrawdown(equity_portfolio, frequency="month", amount=-10, indexation=0)
+    stage = ok.FinPlanStage(equity_portfolio, period=1, cashflow_parameters=strategy)
+    plan = ok.FinPlan(stages=[stage], initial_investment=1000, mc_number=2, discount_rate=0, seed=7)
+    calculate = plan.cash_flow_ts if backtest else plan.run_monte_carlo
+    calculate()
+    strategy.crash_threshold_reduction[0] = (0.20, 1.50)
+    with pytest.raises(ValueError, match="crash_threshold_reduction"):
+        calculate()
+    assert strategy.crash_threshold_reduction[0] == (0.20, 0.40)
+    calculate()

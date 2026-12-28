@@ -79,6 +79,7 @@ class PortfolioDCF:
         self._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
         self._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
         self._cash_flow_fv = pd.Series(dtype=float, name="cash_flow_fv")
+        self._historical_payments: pd.Series | None = None
         self._mc_results_state: tuple | None = None
         self.mc = mc.MonteCarlo(self)
         self._cashflow_parameters: cf.CashFlow | None = cf.IndexationStrategy(parent=parent)
@@ -124,19 +125,14 @@ class PortfolioDCF:
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
-        """
-        Return the cash flow strategy parameters.
-
-        Returns
-        -------
-        CashFlow or None
-            The cash flow strategy parameters (CashFlow instance) or None if not defined.
-        """
+        """Cash-flow strategy for this DCF. Assign None to clear the strategy."""
         return self._cashflow_parameters
 
     @cashflow_parameters.setter
-    def cashflow_parameters(self, cashflow_parameters: cf.CashFlow | None):
+    def cashflow_parameters(self, cashflow_parameters: cf.CashFlow | None) -> None:
         if isinstance(cashflow_parameters, cf.CashFlow):
+            if self.parent is not None and cashflow_parameters.parent is None:
+                raise ValueError("A portfolio DCF requires a strategy built with a portfolio.")
             self._cashflow_parameters = cashflow_parameters
             self.cashflow_parameters._clear_cf_cache()
         elif cashflow_parameters is None:
@@ -207,6 +203,19 @@ class PortfolioDCF:
         self.mc.mc_number = mc_number
         self.mc.seed = seed
 
+    def _refresh_historical_schedules(self) -> None:
+        """Invalidate both cached outputs when a payment changes in place."""
+        strategy = self.cashflow_parameters
+        if strategy is None:
+            raise AttributeError("'cashflow_parameters' is not defined.")
+        # The drawdown rule setter clears caches when the rules change.
+        strategy._refresh_schedules()
+        payments = strategy.time_series
+        if self._historical_payments is None or not payments.equals(self._historical_payments):
+            self._wealth_index_fv = pd.DataFrame(dtype=float)
+            self._cash_flow_fv = pd.Series(dtype=float, name="cash_flow_fv")
+            self._historical_payments = payments.copy()
+
     def wealth_index(
         self, discounting: Literal["fv", "pv"], include_negative_values: bool = False
     ) -> pd.Series | pd.DataFrame:
@@ -251,8 +260,7 @@ class PortfolioDCF:
         >>> pf.dcf.wealth_index(discounting="fv", include_negative_values=False).plot()
         >>> plt.show()
         """
-        if self.cashflow_parameters is None:
-            raise AttributeError("'cashflow_parameters' is not defined.")
+        self._refresh_historical_schedules()
         if self._wealth_index_fv.empty:
             df = self.parent._add_inflation()
             infl_symbol = self.parent.inflation if hasattr(self.parent, "inflation") else None
@@ -310,8 +318,7 @@ class PortfolioDCF:
         >>> pf.dcf.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=True).plot()
         >>> plt.show()
         """
-        if self.cashflow_parameters is None:
-            raise AttributeError("'cashflow_parameters' is not defined.")
+        self._refresh_historical_schedules()
         if self._cash_flow_fv.empty:
             df = self.parent.ror
             self._cash_flow_fv = dcf_calculations.get_cash_flow_fv(
@@ -413,6 +420,7 @@ class PortfolioDCF:
         >>> pf.dcf.wealth_index_fv_with_assets.plot()
         >>> plt.show()
         """
+        self._refresh_historical_schedules()
         ls = [self.parent.ror, self.parent.assets_ror]
         ror_df = pd.concat(ls, axis=1, join="inner")
         wealth_df = dcf_calculations.get_historical_wealth_with_assets(
@@ -591,6 +599,8 @@ class PortfolioDCF:
             cf.VanguardDynamicSpending,
             cf.CutWithdrawalsIfDrawdown,
         )
+        if type(parameters) in supported:
+            parameters._refresh_schedules()
         version = self.mc._returns_state()
         state = None
         if version is not None and type(parameters) in supported:
