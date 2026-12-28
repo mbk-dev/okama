@@ -460,7 +460,7 @@ class FinPlan:
         self._validate_stage_cashflows()
         paths = self._validate_return_paths(self.draw_return_paths() if return_paths is None else return_paths)
         for stage in self.stages:
-            stage.cashflow_parameters._make_series_from_dic()
+            stage.cashflow_parameters._refresh_schedules()
         self._apply_return_paths(paths)
         self._return_paths = paths
 
@@ -701,7 +701,7 @@ class FinPlan:
             offset += stage.period_months
         self._validate_stage_cashflows(tuple(indices))
         for stage in self.stages:
-            stage.cashflow_parameters._make_series_from_dic()
+            stage.cashflow_parameters._refresh_schedules()
         balance = np.array([float(self.initial_investment)])
         month_offset = 0
         wealth_parts: list[pd.Series] = []
