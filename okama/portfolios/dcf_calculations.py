@@ -787,8 +787,10 @@ def discount_monthly_cash_flow(
     return cash_flow_fv.div(discount_factors, axis=0)
 
 
-def irr_from_wealth(wealth: pd.DataFrame, cash_flow: pd.DataFrame, initial_investment: float) -> np.ndarray:
-    """Compute investor IRRs from unfloored balances and scheduled portfolio cash flows."""
+def irr_from_wealth(
+    wealth: pd.DataFrame, cash_flow: pd.DataFrame, initial_investment: float, price_index: np.ndarray | None = None
+) -> np.ndarray:
+    """Compute investor IRRs, optionally deflating funded flows by the month-end price index."""
     balances = wealth.loc[cash_flow.index, cash_flow.columns].to_numpy()
     flows = np.empty((len(cash_flow) + 1, len(cash_flow.columns)))
     flows[0] = -initial_investment
@@ -798,6 +800,8 @@ def irr_from_wealth(wealth: pd.DataFrame, cash_flow: pd.DataFrame, initial_inves
     depleted = np.logical_or.accumulate(balances <= 0, axis=0)
     flows[2:][depleted[:-1]] = 0
     flows[-1] += np.where(depleted[-1], 0, balances[-1])
+    if price_index is not None:
+        flows[1:] /= price_index[:, None]
     return irr_of_cashflow_matrix(flows, periods_per_year=settings._MONTHS_PER_YEAR)
 
 
