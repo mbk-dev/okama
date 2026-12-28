@@ -148,6 +148,11 @@ Assets & Portfolio
 Cash Flows & DCF
 ================
 
+.. toctree::
+    :maxdepth: 1
+
+    standalone_monte_carlo
+
 .. autosummary::
     :toctree: stubs
     :template: custom-class-template.rst
