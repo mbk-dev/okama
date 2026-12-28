@@ -25,6 +25,7 @@ from typing import Any
 
 from okama.api.request_scope import data_request_scope  # noqa: F401
 from okama.asset import Asset  # noqa: F401
+from okama.custom_asset import CustomAsset  # noqa: F401
 from okama.asset_list import AssetList  # noqa: F401
 from okama.portfolios.core import (
     Portfolio,  # noqa: F401
