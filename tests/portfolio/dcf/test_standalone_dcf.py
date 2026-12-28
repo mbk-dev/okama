@@ -201,6 +201,7 @@ def test_dated_flows_follow_the_horizon(flat_mc: ok.MonteCarlo) -> None:
         methodcaller("wealth_index", "fv"),
         methodcaller("cash_flow_ts", "fv"),
         methodcaller("irr"),
+        methodcaller("irr", real=True),
         attrgetter("wealth_index_fv_with_assets"),
         methodcaller("survival_date_hist"),
         methodcaller("survival_period_hist"),

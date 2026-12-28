@@ -1,11 +1,15 @@
 import warnings
+from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pytest
+from pytest_mock import MockerFixture
 
 import okama as ok
 from okama.portfolios import dcf_calculations
 from okama.settings import _MONTHS_PER_YEAR, DEFAULT_DISCOUNT_RATE
+from tests.helpers.factories import FakeAsset, FakeCurrencyAsset
 
 
 def test_irr_core_single_in_single_out_matches_closed_form():
@@ -140,3 +144,87 @@ def test_irr_matches_brentq_reference_percentage(pf_no_inflation):
     pc.percentage = -0.05
     pf_no_inflation.dcf.cashflow_parameters = pc
     assert pf_no_inflation.dcf.irr() == pytest.approx(_reference_irr(pf_no_inflation.dcf), abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("year", "contribution", "terminal", "nominal", "real"),
+    [
+        (2022, 650_000, 1_911_509.07837, 0.0952585, 0.0035605),
+        (2023, 1_750_000, 3_080_530.66326, 0.0861618, -0.0028875),
+    ],
+)
+def test_irr_deflates_each_december_payment_at_its_own_date(
+    mocker: MockerFixture, year: int, contribution: int, terminal: float, nominal: float, real: float
+) -> None:
+    # Monthly okama data retrieved 2026-12-28. The annual quadratic in issue #254 gives the reference rates.
+    data = pd.read_csv(Path(__file__).parents[2] / "fixtures" / "irr_rub_2022_2024.csv", index_col="date")
+    data.index = pd.PeriodIndex(data.index, freq="M")
+    window = data.loc[str(year) : str(year + 1)]
+    mocker.patch("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    mocker.patch("okama.api.data_queries.QueryData.get_macro_ts", return_value=window["RUB.INFL"])
+    assets = [FakeAsset(s, window[s], currency="RUB") for s in ("MCFTR.INDX", "RGBITR.INDX")]
+    pf = ok.Portfolio(assets, weights=[0.6, 0.4], ccy="RUB", rebalancing_strategy=ok.Rebalance(period="year"))
+    pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(
+        pf,
+        initial_investment=1_000_000,
+        time_series_dic={f"{year}-12": contribution},
+        time_series_discounted_values=False,
+    )
+    assert pf.dcf.wealth_index("fv")[pf.symbol].iloc[-1] == pytest.approx(terminal, abs=1e-5)
+    assert pf.dcf.irr() == pytest.approx(nominal, abs=1e-6)
+    assert pf.dcf.irr(real=True) == pytest.approx(real, abs=1e-6)
+
+
+@pytest.fixture
+def pf_with_inflation(synthetic_env: dict) -> ok.Portfolio:
+    return ok.Portfolio(["A.US", "B.US"], inflation=True)
+
+
+def test_real_irr_matches_real_cagr_without_payments(pf_with_inflation: ok.Portfolio) -> None:
+    pf = pf_with_inflation
+    pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(pf, initial_investment=1000)
+    assert pf.dcf.irr(real=True) == pytest.approx(pf.get_cagr(real=True)[pf.symbol].iloc[-1], abs=1e-9)
+
+
+def test_real_irr_matches_nominal_with_zero_inflation(pf_with_inflation: ok.Portfolio) -> None:
+    pf = pf_with_inflation
+    pf.inflation_ts = pf.inflation_ts * 0
+    pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(
+        pf, initial_investment=1000, time_series_dic={"2020-06": -250}, time_series_discounted_values=False
+    )
+    assert pf.dcf.irr(real=True) == pytest.approx(pf.dcf.irr(), abs=1e-9)
+
+
+def test_real_irr_counts_only_funded_withdrawals_until_depletion(pf_with_inflation: ok.Portfolio) -> None:
+    pf = pf_with_inflation
+    pf._ror = pf.ror * 0
+    pf.inflation_ts = pf.inflation_ts * 0
+    pf.inflation_ts.loc[["2020-06", "2020-12"]] = 0.25
+    pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(
+        pf,
+        initial_investment=1000,
+        time_series_dic={"2020-06": -400, "2020-12": -800, "2021-01": -100},
+        time_series_discounted_values=False,
+    )
+    # Only 600 of the second withdrawal is funded. Real payments of 320 and 384 imply a six-month rate of -20%.
+    assert pf.dcf.irr(real=True) == pytest.approx(-0.36, abs=1e-9)
+
+
+def test_real_irr_is_nan_for_all_zero_flows(pf_with_inflation: ok.Portfolio) -> None:
+    pf = pf_with_inflation
+    pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(pf, initial_investment=0)
+    assert np.isnan(pf.dcf.irr(real=True))
+
+
+def test_real_irr_requires_inflation(pf_no_inflation: ok.Portfolio) -> None:
+    pf_no_inflation.dcf.cashflow_parameters = ok.TimeSeriesStrategy(pf_no_inflation, initial_investment=1000)
+    with pytest.raises(ValueError, match="inflation=True"):
+        pf_no_inflation.dcf.irr(real=True)
+
+
+def test_real_irr_rejects_missing_month(pf_with_inflation: ok.Portfolio) -> None:
+    pf = pf_with_inflation
+    pf.inflation_ts = pf.inflation_ts.drop(pf.ror.index[5])
+    pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(pf, initial_investment=1000)
+    with pytest.raises(ValueError, match="inflation"):
+        pf.dcf.irr(real=True)

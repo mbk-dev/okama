@@ -88,6 +88,7 @@ class PortfolioDCF:
         self._monte_carlo_wealth_fv = pd.DataFrame(dtype=float)
         self._monte_carlo_cash_flow_fv = pd.DataFrame(dtype=float)
         self._cash_flow_fv = pd.Series(dtype=float, name="cash_flow_fv")
+        self._historical_payments: pd.Series | None = None
         self._mc_results_state: tuple | None = None
         self.mc = mc if mc is not None else mc_module.MonteCarlo(self)
         self._cashflow_parameters: cf.CashFlow | None = cf.IndexationStrategy(parent=parent)
@@ -199,6 +200,19 @@ class PortfolioDCF:
         self.mc.mc_number = mc_number
         self.mc.seed = seed
 
+    def _refresh_historical_schedules(self) -> None:
+        """Invalidate both cached outputs when a payment changes in place."""
+        strategy = self.cashflow_parameters
+        if strategy is None:
+            raise AttributeError("'cashflow_parameters' is not defined.")
+        # The drawdown rule setter clears caches when the rules change.
+        strategy._refresh_schedules()
+        payments = strategy.time_series
+        if self._historical_payments is None or not payments.equals(self._historical_payments):
+            self._wealth_index_fv = pd.DataFrame(dtype=float)
+            self._cash_flow_fv = pd.Series(dtype=float, name="cash_flow_fv")
+            self._historical_payments = payments.copy()
+
     def _require_portfolio(self) -> core.Portfolio:
         if self.parent is None:
             raise ValueError("This operation requires a portfolio with historical data.")
@@ -249,8 +263,7 @@ class PortfolioDCF:
         >>> plt.show()
         """
         portfolio = self._require_portfolio()
-        if self.cashflow_parameters is None:
-            raise AttributeError("'cashflow_parameters' is not defined.")
+        self._refresh_historical_schedules()
         if self._wealth_index_fv.empty:
             df = portfolio._add_inflation()
             infl_symbol = getattr(portfolio, "inflation", None)
@@ -309,8 +322,7 @@ class PortfolioDCF:
         >>> plt.show()
         """
         portfolio = self._require_portfolio()
-        if self.cashflow_parameters is None:
-            raise AttributeError("'cashflow_parameters' is not defined.")
+        self._refresh_historical_schedules()
         if self._cash_flow_fv.empty:
             self._cash_flow_fv = dcf_calculations.get_cash_flow_fv(
                 ror=portfolio.ror,
@@ -330,55 +342,56 @@ class PortfolioDCF:
         else:
             raise ValueError("'discounting' must be either 'fv' or 'pv'")
 
-    def irr(self) -> float:
+    def irr(self, real: bool = False) -> float:
         """
-        Nominal internal rate of return (money-weighted return, MWRR) of the portfolio
-        cash flow over the full historical period, honoring the configured cash flow strategy.
+        Calculate the annualized money-weighted return over the full historical period.
 
-        The cash-flow vector (investor perspective) on a monthly grid ``t = 0 .. N``,
-        where ``N = portfolio.ror.shape[0]``, is:
+        The initial outflow precedes the first month. At month-end, contributions are outflows
+        and funded withdrawals are inflows. Payments stop at depletion. Any remaining balance
+        is liquidated at the last month-end.
 
-        - ``t = 0`` (one month before ``first_date``): ``-initial_investment``
-        - ``t = 1 .. N``: ``-cash_flow_ts`` (withdrawals become inflows, contributions outflows)
-        - ``t = N`` (``last_date``): additionally ``+`` the terminal wealth index value
-          (liquidation of any remaining balance)
-
-        If the portfolio is depleted, only the funded part of the final withdrawal
-        is counted and subsequent cash flows are excluded.
-
-        The annualized effective IRR is returned. With no intermediate cash flows the
-        result equals ``Portfolio.get_cagr`` for the full period.
-
-        IRR is a rate, so there is no future/present-value variant: discounting the flows
-        would yield the *real* rate (the ``get_cagr(real=True)`` axis), not "the IRR in PV".
+        Parameters
+        ----------
+        real : bool, default False
+            For real IRR, divide each month-end flow, including liquidation, by cumulative price
+            growth through that month using ``Portfolio.inflation_ts`` in the portfolio currency.
+            Missing monthly inflation raises ValueError. The default returns nominal IRR.
 
         Returns
         -------
         float
-            Annualized effective IRR. NaN if the cash flow has no sign change
-            (no real root, e.g. pure accumulation with a zero terminal value).
-            With contributions and withdrawals interleaved the equation may have several
-            real roots; the root nearest the solver's seed is returned.
+            Effective annual rate ``(1 + monthly_irr) ** 12 - 1``, or NaN without a sign change.
+            Over at least 12 months with no intermediate payments and positive terminal wealth, IRR
+            equals CAGR. With multiple sign changes, the root can depend on the solver seed.
 
         Examples
         --------
-        >>> pf = ok.Portfolio(["SPY.US", "AGG.US"], ccy="USD", last_date="2024-10")
-        >>> ind = ok.IndexationStrategy(pf)
-        >>> ind.initial_investment = 10_000
-        >>> ind.frequency = "year"
-        >>> ind.amount = -1_000
-        >>> pf.dcf.cashflow_parameters = ind
-        >>> pf.dcf.irr()
+        Prices rose about 11.92% by the December 2022 contribution and 20.22% by liquidation.
+
+        >>> pf = ok.Portfolio(["MCFTR.INDX", "RGBITR.INDX"], weights=[0.6, 0.4], ccy="RUB",
+        ...                   first_date="2022-01", last_date="2023-12", rebalancing_strategy=ok.Rebalance(period="year"))
+        >>> pf.dcf.cashflow_parameters = ok.TimeSeriesStrategy(
+        ...     pf, initial_investment=1_000_000, time_series_dic={"2022-12": 650_000}, time_series_discounted_values=False)
+        >>> pf.dcf.irr(), pf.dcf.irr(real=True)  # about 9.53% nominal and 0.36% real
         """
+        portfolio = self._require_portfolio()
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
 
+        price_index = None
+        if real:
+            if not hasattr(portfolio, "inflation_ts"):
+                raise ValueError("Real IRR is not defined. Set inflation=True in Portfolio to calculate it.")
+            inflation = portfolio.inflation_ts.reindex(portfolio.ror.index).to_numpy()
+            if not np.isfinite(inflation).all() or np.any(inflation <= -1):
+                raise ValueError("Real IRR requires valid inflation data for every portfolio month.")
+            price_index = (1 + inflation).cumprod()
+
         cash_flow = self.cash_flow_ts(discounting="fv", remove_if_wealth_index_negative=False)
-        cash_flow = cash_flow.reindex(self.parent.ror.index).fillna(0.0).to_frame(self.parent.symbol)
+        cash_flow = cash_flow.reindex(portfolio.ror.index).fillna(0.0).to_frame(portfolio.symbol)
         wealth = self.wealth_index(discounting="fv", include_negative_values=True)
-        return float(
-            dcf_calculations.irr_from_wealth(wealth, cash_flow, self.cashflow_parameters.initial_investment)[0]
-        )
+        initial = self.cashflow_parameters.initial_investment
+        return float(dcf_calculations.irr_from_wealth(wealth, cash_flow, initial, price_index)[0])
 
     @property
     def wealth_index_fv_with_assets(self) -> pd.DataFrame:
@@ -412,6 +425,7 @@ class PortfolioDCF:
         >>> plt.show()
         """
         portfolio = self._require_portfolio()
+        self._refresh_historical_schedules()
         ls = [portfolio.ror, portfolio.assets_ror]
         ror_df = pd.concat(ls, axis=1, join="inner")
         wealth_df = dcf_calculations.get_historical_wealth_with_assets(

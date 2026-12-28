@@ -52,6 +52,7 @@ test = [
     "black[jupyter]>=26.10.1",
     "pytest-xdist",
     "scipy-stubs",
+    "pyyaml>=6.0.5",
 ]
 docs = [
     "sphinx<9",

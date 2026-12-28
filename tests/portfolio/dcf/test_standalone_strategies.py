@@ -139,3 +139,92 @@ def test_standalone_constructor_enforces_strategy_limits(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         strategy_type(**options)
+
+
+@pytest.fixture
+def flat_portfolio(synthetic_env: dict) -> ok.Portfolio:
+    pf = ok.Portfolio(["A.US"], inflation=False)
+    pf.dcf.discount_rate = 0
+    pf.dcf.set_mc_parameters(distribution_parameters=(0.0, 0.0), period=1, mc_number=2)
+    return pf
+
+
+def test_attached_dcf_refreshes_edited_payment_schedule(flat_portfolio: ok.Portfolio) -> None:
+    dcf = flat_portfolio.dcf
+    strategy = ok.TimeSeriesStrategy(flat_portfolio, initial_investment=1_000)
+    dcf.cashflow_parameters = strategy
+    month = str(dcf.mc.monte_carlo_returns_ts.index[2])
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_000
+    strategy.time_series_dic[month] = 100
+    assert dcf.monte_carlo_cash_flow("fv").iloc[2, 0] == 100
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 1_100
+    strategy.time_series.loc[month] = -50
+    assert dcf.monte_carlo_wealth().iloc[-1, 0] == 950
+
+
+def test_attached_dcf_keeps_last_valid_drawdown_rule(flat_portfolio: ok.Portfolio) -> None:
+    dcf = flat_portfolio.dcf
+    dcf.mc.monte_carlo_returns_ts.iloc[0, 0] = -0.25
+    strategy = ok.CutWithdrawalsIfDrawdown(flat_portfolio, frequency="month", amount=-10, indexation=0)
+    dcf.cashflow_parameters = strategy
+    assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-6, -10]
+    strategy.crash_threshold_reduction[0] = (0.20, 0.50)
+    assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-5, -10]
+    strategy.crash_threshold_reduction[0] = (0.20, 1.50)
+    with pytest.raises(ValueError, match="crash_threshold_reduction"):
+        dcf.monte_carlo_cash_flow("fv")
+    assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-5, -10]
+
+
+@pytest.fixture
+def historical_portfolio(synthetic_env: dict) -> ok.Portfolio:
+    returns = synthetic_env["series"]["A.US"]
+    returns.iloc[:] = 0.0
+    returns.iloc[0] = -0.25
+    portfolio = ok.Portfolio(["A.US"], inflation=False)
+    portfolio.dcf.discount_rate = 0
+    return portfolio
+
+
+@pytest.mark.parametrize("first_read", ["wealth", "cash", "assets"])
+@pytest.mark.parametrize("edit", ["dictionary", "series"])
+def test_historical_payment_edits_refresh_both_caches(
+    historical_portfolio: ok.Portfolio, first_read: str, edit: str
+) -> None:
+    dcf = historical_portfolio.dcf
+    strategy = ok.TimeSeriesStrategy(historical_portfolio, initial_investment=1_000, time_series_dic={"2020-03": 100.0})
+    dcf.cashflow_parameters = strategy
+    assert dcf.wealth_index("fv").iloc[-1, 0] == 850
+    assert dcf.cash_flow_ts("fv").iloc[2] == 100
+    if edit == "dictionary":
+        strategy.time_series_dic["2020-03"] = -50
+    else:
+        strategy.time_series.iloc[0] = -50
+    if first_read == "assets":
+        assert (dcf.wealth_index_fv_with_assets.iloc[-1] == 700).all()
+    elif first_read == "cash":
+        assert dcf.cash_flow_ts("fv").iloc[2] == -50
+    assert dcf.wealth_index("fv").iloc[-1, 0] == 700
+    assert dcf.cash_flow_ts("fv").iloc[2] == -50
+
+
+@pytest.mark.parametrize("first_read", ["wealth", "cash", "assets"])
+def test_historical_drawdown_edits_refresh_and_reject_invalid_rules(
+    historical_portfolio: ok.Portfolio, first_read: str
+) -> None:
+    dcf = historical_portfolio.dcf
+    strategy = ok.CutWithdrawalsIfDrawdown(historical_portfolio, frequency="month", amount=-10, indexation=0)
+    dcf.cashflow_parameters = strategy
+    assert dcf.wealth_index("fv").iloc[1, 0] == 744
+    assert dcf.cash_flow_ts("fv").iloc[0] == -6
+    strategy.crash_threshold_reduction[0] = (0.20, 0.50)
+    if first_read == "assets":
+        assert (dcf.wealth_index_fv_with_assets.iloc[1] == 745).all()
+    elif first_read == "cash":
+        assert dcf.cash_flow_ts("fv").iloc[0] == -5
+    assert dcf.wealth_index("fv").iloc[1, 0] == 745
+    assert dcf.cash_flow_ts("fv").iloc[0] == -5
+    strategy.crash_threshold_reduction[0] = (0.20, 1.50)
+    with pytest.raises(ValueError, match="crash_threshold_reduction"):
+        dcf.cash_flow_ts("fv")
+    assert dcf.cash_flow_ts("fv").iloc[0] == -5
