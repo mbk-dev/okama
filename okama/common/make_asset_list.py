@@ -1,5 +1,7 @@
 from typing import Any  # noqa: I001
 from abc import ABC, abstractmethod
+from collections import Counter
+from types import SimpleNamespace
 from functools import cached_property
 import warnings
 from joblib import Parallel, delayed
@@ -13,6 +15,7 @@ from okama import macro, asset, settings
 from okama.api.data_queries import QueryData
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
+from okama.custom_asset import CustomAsset
 from okama.common.helpers import helpers
 from okama.common.error import ShortPeriodLengthError, SymbolNotFoundError
 
@@ -24,7 +27,7 @@ class ListMaker(ABC):
     Parameters
     ----------
     assets : list, default None
-        List of assets. Could include tickers or asset-like objects (`Asset`, `Portfolio`).
+        List of assets. Could include tickers or asset-like objects (`Asset`, `CustomAsset`, `Portfolio`).
         If None, a single-asset list with a default ticker is used.
     first_date : str, default None
         First date of monthly return time series.
@@ -47,15 +50,28 @@ class ListMaker(ABC):
     @data_request_scope()
     def __init__(
         self,
-        assets: list[str | type] | None = None,
+        assets: list[str | type | CustomAsset] | None = None,
         *,
         first_date: str | None = None,
         last_date: str | None = None,
         ccy: str = "USD",
         inflation: bool = True,
     ):
-        self._assets = list(dict.fromkeys(assets)) if assets else [settings.default_ticker]
-        self._currency = asset.Asset(symbol=f"{ccy}.FX", first_date=first_date, last_date=last_date)
+        assets = assets or [settings.default_ticker]
+        custom = [item for item in assets if isinstance(item, CustomAsset)]
+        if custom:
+            self._check_custom_symbols(assets, custom, ccy, inflation)
+        self._assets = list(dict.fromkeys(assets))
+        if len(custom) == len(assets) and all(item.currency == ccy for item in custom):
+            # A same-currency local portfolio has no FX history to load or align.
+            self._currency = SimpleNamespace(
+                ticker=ccy,
+                currency=ccy,
+                first_date=min(item.first_date for item in custom),
+                last_date=max(item.last_date for item in custom),
+            )
+        else:
+            self._currency = asset.Asset(symbol=f"{ccy}.FX", first_date=first_date, last_date=last_date)
         self.asset_obj_dict = ListMaker._get_asset_obj_dict(
             self._list_of_asset_like_objects,
             first_date=first_date,
@@ -96,6 +112,8 @@ class ListMaker(ABC):
             self._assets_first_dates.update({self.inflation: self.inflation_first_date})
             self._assets_last_dates.update({self.inflation: self.inflation_last_date})
         self._assets_ror: pd.DataFrame = self._assets_ror[self._history_start : self._history_end]
+        if custom and len(self._assets_ror) < 3:
+            raise ShortPeriodLengthError("The common history must include at least 3 months.")
         self.period_length: float = round(
             (self._history_end - self._history_start) / np.timedelta64(365, "D"), ndigits=2
         )
@@ -106,6 +124,17 @@ class ListMaker(ABC):
         self._pl_txt = f"{self.pl.years} years, {self.pl.months} months"
         self._dividend_yield: pd.DataFrame = pd.DataFrame(dtype=float)
         self._assets_dividends_ts: pd.DataFrame = pd.DataFrame(dtype=float)
+
+    @staticmethod
+    def _check_custom_symbols(assets: list, custom: list[CustomAsset], ccy: str, inflation: bool) -> None:
+        counts = Counter(symbol.strip() for symbol in ListMaker._define_symbol_list(assets))
+        reserved = {ccy, f"{ccy}.FX"}
+        reserved.update(f"{item.currency}{ccy}.FX" for item in custom if item.currency != ccy)
+        if inflation:
+            reserved.add(f"{ccy}.INFL")
+        for item in custom:
+            if counts[item.symbol] > 1 or item.symbol in reserved:
+                raise ValueError(f"Duplicate or reserved custom asset symbol: {item.symbol}")
 
     @property
     def first_date(self) -> pd.Timestamp:
@@ -377,6 +406,8 @@ class ListMaker(ABC):
             ror = list_asset.ror
         else:
             symbol = f"{asset_currency_name}{base_currency_name}.FX"
+            if isinstance(self.asset_obj_dict.get(symbol), CustomAsset):
+                raise ValueError(f"Custom asset symbol conflicts with conversion rate: {symbol}")
             key = (symbol, list_asset.first_date, list_asset.last_date)
             if key not in fx_cache:
                 try:
