@@ -262,6 +262,9 @@ jobs:
           MERGE: ${{ github.sha }}
           NEEDS: ${{ toJSON(needs) }}
         run: |
-          jq -e 'length == 7 and all(.[]; .result == "success")' <<< "$NEEDS"
+          jq -e '
+            keys == ["audit", "codeql", "lint", "package", "preparation", "source", "tests"]
+            and all(.[]; .result == "success")
+          ' <<< "$NEEDS"
           printf '::notice file=.github/workflows/tests.yml,line=1,title=Release candidate::pr=%s base=%s head=%s merge=%s\n' \
             "$PR" "$BASE" "$HEAD" "$MERGE"

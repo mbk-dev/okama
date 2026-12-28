@@ -1,5 +1,7 @@
 """Keep the promotion workflow tied to the PR merge and all mandatory jobs."""
 
+import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -36,7 +38,6 @@ def test_gate_requires_every_release_job(release: dict) -> None:
         assert jobs[name]["needs"] == "source"
     step = gate["steps"][0]
     assert step["env"]["NEEDS"] == "${{ toJSON(needs) }}"
-    assert 'length == 7 and all(.[]; .result == "success")' in step["run"]
 
 
 def test_gate_attests_the_exact_candidate(release: dict) -> None:
@@ -49,3 +50,82 @@ def test_gate_attests_the_exact_candidate(release: dict) -> None:
         assert step["env"][key] == "${{ github.event.pull_request." + path + " }}"
     assert "title=Release candidate::pr=%s base=%s head=%s merge=%s" in step["run"]
     assert '"$PR" "$BASE" "$HEAD" "$MERGE"' in step["run"]
+
+
+def workflow(name: str) -> dict:
+    path = Path(__file__).resolve().parents[1] / ".github/workflows" / name
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+@pytest.mark.parametrize(
+    ("repo", "ref", "allowed"),
+    [
+        ("org/project", "dev", True),
+        ("fork/project", "dev", False),
+        ("org/project", "feature", False),
+        ("org/project", "DEV", False),
+    ],
+)
+def test_execute_source_guard(release: dict, repo: str, ref: str, allowed: bool) -> None:
+    script = release["jobs"]["source"]["steps"][0]["run"]
+    result = subprocess.run(
+        ["bash", "-ec", script],
+        check=False,
+        env={"GITHUB_REPOSITORY": "org/project", "HEAD_REPO": repo, "GITHUB_HEAD_REF": ref},
+    )
+    assert (result.returncode == 0) is allowed
+
+
+@pytest.mark.parametrize("job", ["source", "tests", "package", "lint", "preparation", "audit", "codeql"])
+@pytest.mark.parametrize("outcome", ["success", "skipped", "failure", "cancelled", "missing", "replacement"])
+def test_execute_gate(release: dict, job: str, outcome: str) -> None:
+    gate = release["jobs"]["gate"]
+    needs = {name: {"result": "success"} for name in gate["needs"]}
+    if outcome == "missing":
+        del needs[job]
+    elif outcome == "replacement":
+        needs["unrelated"] = needs.pop(job)
+    else:
+        needs[job]["result"] = outcome
+    result = subprocess.run(
+        ["bash", "-ec", gate["steps"][0]["run"]],
+        check=False,
+        capture_output=True,
+        text=True,
+        env={"NEEDS": json.dumps(needs), "PR": "7", "BASE": "base", "HEAD": "head", "MERGE": "merge"},
+    )
+    assert (result.returncode == 0) is (outcome == "success"), result.stderr
+    assert ("::pr=7 base=base head=head merge=merge" in result.stdout) is (outcome == "success")
+
+
+def test_legacy_checks_remain_on_development_prs(release: dict) -> None:
+    tests = workflow("development-transition.yml")
+    lint = workflow("ruff.yml")
+    for data in (tests, lint):
+        assert data["on"] == {
+            "pull_request": {"branches": ["dev"], "types": ["opened", "synchronize", "reopened", "edited"]}
+        }
+    for old, new in [(tests["jobs"]["tests"], "tests"), (lint["jobs"]["ruff-lint"], "lint")]:
+        assert old == {key: value for key, value in release["jobs"][new].items() if key != "needs"}
+
+
+def test_reuse_scheduled_audits(release: dict) -> None:
+    jobs = release["jobs"]
+    for job, filename, cron in [
+        ("codeql", "codeql-analysis.yml", "41 2 * * 1"),
+        ("audit", "security-audit.yml", "41 3 * * 1"),
+    ]:
+        data = workflow(filename)
+        assert jobs[job]["uses"] == f"./.github/workflows/{filename}"
+        assert "workflow_call" in data["on"] and "push" not in data["on"]
+        assert data["on"]["schedule"] == [{"cron": cron}]
+        if job == "codeql":
+            assert set(data["on"]) == {"workflow_call", "schedule"}
+            assert (
+                jobs[job]["permissions"]
+                == data["permissions"]
+                == {"contents": "read", "security-events": "write", "actions": "read"}
+            )
+        else:
+            assert data["on"]["workflow_call"]["inputs"]["full"] == {"required": "true", "type": "boolean"}
+            assert data["permissions"] == {"contents": "read"}
