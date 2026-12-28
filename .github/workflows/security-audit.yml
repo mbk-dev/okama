@@ -5,14 +5,12 @@ on:
   schedule:
     - cron: '41 3 * * 1'
   pull_request:
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
-  push:
-    branches: [main, master]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+    types: [opened, synchronize, reopened, edited]
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
 
 permissions:
   contents: read
@@ -23,6 +21,7 @@ concurrency:
 
 jobs:
   audit:
+    name: ${{ github.event_name == 'pull_request' && !inputs.full && 'Gitleaks' || 'Full source audit' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -31,13 +30,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Run Gitleaks on automatic events
-        if: ${{ !(github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
-        uses: mbk-dev/cbrapi/.github/actions/security-audit@2b32319a99d4da63644995eed3faf18faec28cea
-        with:
-          base-sha: ${{ github.event.pull_request.base.sha || '' }}
-          stage: secrets
+        if: ${{ github.event_name == 'pull_request' && !inputs.full }}
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git rev-parse HEAD^1)" = "$BASE"
+          test "$(git rev-parse HEAD^2)" = "$HEAD"
+          echo "::notice file=.github/workflows/security-audit.yml,title=AI Inspector checkout evidence::pr=$PR base=$BASE head=$HEAD"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz -o scan.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  scan.tar.gz' | sha256sum -c -
+          tar -xzf scan.tar.gz gitleaks
+          printf '[extend]\nuseDefault = true\n' > scan.toml
+          touch .gitleaksignore
+          ./gitleaks git --redact --exit-code 1 --config "$RUNNER_TEMP/scan.toml" \
+            --gitleaks-ignore-path "$RUNNER_TEMP/.gitleaksignore" --ignore-gitleaks-allow \
+            --log-opts="--diff-merges=first-parent $BASE..$HEAD" "$GITHUB_WORKSPACE"
       - name: Run pinned source audit
-        if: ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') }}
+        if: ${{ github.event_name != 'pull_request' || inputs.full }}
         uses: mbk-dev/cbrapi/.github/actions/security-audit@08be62bd91bcc85c04605889701a4bcd34e25a07
         with:
           base-sha: ${{ github.event.pull_request.base.sha || '' }}
