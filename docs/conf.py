@@ -68,6 +68,7 @@ extensions = [
     "sphinx_rtd_theme",
     "nbsphinx",
     "nbsphinx_link",
+    "docs.offline",
     "recommonmark",
     # "myst_parser",  # for markdown
 ]
@@ -150,8 +151,12 @@ plot_include_source = True
 plot_html_show_source_link = False
 plot_formats = [("png", 90)]
 plot_pre_code = """
+import random
 import numpy as np
 import okama as ok
+
+random.seed(42)
+np.random.seed(42)
 """
 
 # # Napoleon settings

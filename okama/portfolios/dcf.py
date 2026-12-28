@@ -666,7 +666,7 @@ class PortfolioDCF:
         ...     weights=[0.60, 0.35, 0.05],
         ...     rebalancing_strategy=ok.Rebalance(period="month"),
         ... )
-        >>> pf.dcf.set_mc_parameters(distribution="t", period=10, mc_number=100)  # Set Monte Carlo parameters
+        >>> pf.dcf.set_mc_parameters(distribution="t", period=10, mc_number=100, seed=42)  # Set Monte Carlo parameters
         >>> # set cash flow parameters
         >>> ind = ok.IndexationStrategy(pf)  # create cash flow strategy linked to the portfolio
         >>> ind.initial_investment = 10_000  # add initial investment to cash flow strategy
@@ -730,7 +730,7 @@ class PortfolioDCF:
         ...     weights=[0.60, 0.35, 0.05],
         ...     rebalancing_strategy=ok.Rebalance(period="month"),
         ... )
-        >>> pf.dcf.set_mc_parameters(distribution="t", period=10, mc_number=100)  # Set Monte Carlo parameters
+        >>> pf.dcf.set_mc_parameters(distribution="t", period=10, mc_number=100, seed=42)  # Set Monte Carlo parameters
         >>> # set cash flow parameters
         >>> ind = ok.IndexationStrategy(pf)  # create cash flow strategy linked to the portfolio
         >>> ind.initial_investment = 10_000  # add initial investment to cash flow strategy
@@ -797,7 +797,7 @@ class PortfolioDCF:
         ...     rebalancing_strategy=ok.Rebalance(period="year"),
         ... )
         >>> # Set Monte Carlo parameters
-        >>> pf.dcf.set_mc_parameters(distribution="norm", period=50, mc_number=200)
+        >>> pf.dcf.set_mc_parameters(distribution="norm", period=50, mc_number=200, seed=42)
         >>> # set cash flow parameters
         >>> ind = ok.IndexationStrategy(pf)  # create cash flow strategy linked to the portfolio
         >>> ind.initial_investment = 10_000  # add initial investment to cash flow strategy
