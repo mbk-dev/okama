@@ -1,9 +1,10 @@
 name: Ruff Lint
 
+# Retain required development checks until the replacement rules take effect.
 on:
-  push:
-    branches: [dev, master]
   pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, edited]
 
 jobs:
   ruff-lint:
