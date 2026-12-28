@@ -155,3 +155,57 @@ def test_attached_dcf_keeps_last_valid_drawdown_rule(flat_portfolio: ok.Portfoli
     with pytest.raises(ValueError, match="crash_threshold_reduction"):
         dcf.monte_carlo_cash_flow("fv")
     assert dcf.monte_carlo_cash_flow("fv").iloc[0].tolist() == [-5, -10]
+
+
+@pytest.fixture
+def historical_portfolio(synthetic_env: dict) -> ok.Portfolio:
+    returns = synthetic_env["series"]["A.US"]
+    returns.iloc[:] = 0.0
+    returns.iloc[0] = -0.25
+    portfolio = ok.Portfolio(["A.US"], inflation=False)
+    portfolio.dcf.discount_rate = 0
+    return portfolio
+
+
+@pytest.mark.parametrize("first_read", ["wealth", "cash", "assets"])
+@pytest.mark.parametrize("edit", ["dictionary", "series"])
+def test_historical_payment_edits_refresh_both_caches(
+    historical_portfolio: ok.Portfolio, first_read: str, edit: str
+) -> None:
+    dcf = historical_portfolio.dcf
+    strategy = ok.TimeSeriesStrategy(historical_portfolio, initial_investment=1_000, time_series_dic={"2020-03": 100.0})
+    dcf.cashflow_parameters = strategy
+    assert dcf.wealth_index("fv").iloc[-1, 0] == 850
+    assert dcf.cash_flow_ts("fv").iloc[2] == 100
+    if edit == "dictionary":
+        strategy.time_series_dic["2020-03"] = -50
+    else:
+        strategy.time_series.iloc[0] = -50
+    if first_read == "assets":
+        assert (dcf.wealth_index_fv_with_assets.iloc[-1] == 700).all()
+    elif first_read == "cash":
+        assert dcf.cash_flow_ts("fv").iloc[2] == -50
+    assert dcf.wealth_index("fv").iloc[-1, 0] == 700
+    assert dcf.cash_flow_ts("fv").iloc[2] == -50
+
+
+@pytest.mark.parametrize("first_read", ["wealth", "cash", "assets"])
+def test_historical_drawdown_edits_refresh_and_reject_invalid_rules(
+    historical_portfolio: ok.Portfolio, first_read: str
+) -> None:
+    dcf = historical_portfolio.dcf
+    strategy = ok.CutWithdrawalsIfDrawdown(historical_portfolio, frequency="month", amount=-10, indexation=0)
+    dcf.cashflow_parameters = strategy
+    assert dcf.wealth_index("fv").iloc[1, 0] == 744
+    assert dcf.cash_flow_ts("fv").iloc[0] == -6
+    strategy.crash_threshold_reduction[0] = (0.20, 0.50)
+    if first_read == "assets":
+        assert (dcf.wealth_index_fv_with_assets.iloc[1] == 745).all()
+    elif first_read == "cash":
+        assert dcf.cash_flow_ts("fv").iloc[0] == -5
+    assert dcf.wealth_index("fv").iloc[1, 0] == 745
+    assert dcf.cash_flow_ts("fv").iloc[0] == -5
+    strategy.crash_threshold_reduction[0] = (0.20, 1.50)
+    with pytest.raises(ValueError, match="crash_threshold_reduction"):
+        dcf.cash_flow_ts("fv")
+    assert dcf.cash_flow_ts("fv").iloc[0] == -5
