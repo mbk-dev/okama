@@ -135,18 +135,12 @@ Main
 Assets & Portfolio
 ==================
 
-.. toctree::
-    :maxdepth: 1
-
-    custom_asset
-
 .. autosummary::
     :toctree: stubs
     :template: custom-class-template.rst
     :caption: Main
 
     okama.Asset
-    okama.CustomAsset
     okama.AssetList
     okama.Portfolio
     okama.Rebalance
