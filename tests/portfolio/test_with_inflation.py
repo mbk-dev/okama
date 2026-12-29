@@ -245,11 +245,28 @@ def test_disabled_cashflows_stay_disabled(histories: dict) -> None:
 def test_custom_asset_switch_requires_three_common_months(histories: dict) -> None:
     asset = ok.CustomAsset("LOCAL", "USD", ror=histories["A.US"].iloc[:4])
     source = ok.Portfolio([asset], inflation=False)
+    original = source.ror.copy()
     with pytest.raises(ShortPeriodLengthError):
         ok.Portfolio([asset], inflation=True)
     with pytest.raises(ShortPeriodLengthError):
         source.with_inflation(True)
-    assert len(source.ror) == 4
+    pd.testing.assert_series_equal(source.ror, original)
+    assert not hasattr(source, "inflation")
+
+
+def test_custom_asset_switch_accepts_exactly_three_common_months(histories: dict) -> None:
+    asset = ok.CustomAsset("LOCAL", "USD", ror=histories["A.US"].iloc[:5])
+    source = ok.Portfolio([asset], symbol="local.PF", inflation=False)
+    original = source.wealth_index.copy()
+    result = source.with_inflation(True)
+    fresh = ok.Portfolio([asset], symbol="local.PF", inflation=True)
+    assert result.ror.index.equals(pd.period_range("2020-03", "2020-05", freq="M"))
+    pd.testing.assert_frame_equal(result.assets_ror, fresh.assets_ror)
+    pd.testing.assert_series_equal(result.ror, fresh.ror)
+    pd.testing.assert_frame_equal(result.wealth_index, fresh.wealth_index)
+    pd.testing.assert_frame_equal(source.wealth_index, original)
+    assert len(source.ror) == 5
+    assert not hasattr(source, "inflation")
 
 
 def test_custom_asset_switch_rejects_reserved_inflation_symbol(histories: dict) -> None:
