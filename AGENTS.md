@@ -20,18 +20,17 @@ Rules for this repo:
 - For bugfix: first a test reproducing the bug, then the fix. Without a reproducing test the bug is not considered fixed.
 - One test = one behavior. Test name describes the behavior meaningfully, no `test1` / `test_works`.
 - Real code instead of mocks wherever possible.
-- After GREEN, run the full test suite of the file/module to make sure nothing broke; output must be clean (no warnings/errors).
-- Exceptions where TDD can be skipped: only by explicit user request (one-time data migration scripts, generated code, throwaway prototypes). Notebooks — partial exception: cover the library code with tests, not the notebook rendering itself.
+- After GREEN, run the affected file/module and adjacent regression cases selected by risk with `uv run pytest tests/<path> -q`. Resolve warnings and errors.
+- Skip TDD for executable changes only at the user's explicit request. For notebooks, test changed library logic. For comments, docstrings or documentation alone, record applicable validation instead of running pytest.
 
 ## Post-change checklist
-1) Determine whether *executable Python code* was changed, not just comments or docstrings.
-2) If executable code was changed — always run tests: `pytest -q`.
-3) If only comments, docstrings or Jupyter Notebooks files were changed — do not run tests.
+1) Follow [development evidence](CONTRIBUTING.md#development-evidence) for every PR into dev, including release preparation.
+2) The session model selects, runs and evaluates tests and posts the issue report through the configured account without human sign-off. Reassess coverage against the live dev SHA and rerun affected checks after edits.
+3) Wait for auto-merge into dev after Gitleaks and ai-inspector/acceptance pass. Verify the merged head and resulting commit. Never auto-merge into master.
 4) If test execution reveals any failures or errors, attempt to fix them and re-run the tests.
    Do not repeat this cycle more than 2 times.
    If tests are still failing after that, stop and report the remaining issues instead of continuing.
-5) Before finishing any code change (including notebooks), run **both** commands the
-   `Ruff` workflow runs — `uv run ruff check .` and `uv run ruff format --check .` —
+5) Before finishing, run both Ruff checks locally — `uv run ruff check .` and `uv run ruff format --check .` —
    and fix every reported issue (`uv run ruff format .` rewrites the offending files).
    Running only `check` leaves formatting drift invisible until CI goes red.
    If a lint warning is truly unavoidable, silence it with a targeted `# noqa: <CODE>`
