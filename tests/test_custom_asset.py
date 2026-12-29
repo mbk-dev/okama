@@ -6,7 +6,6 @@ import pandas as pd
 import pytest
 
 import okama as ok
-from okama.custom_asset import CustomAsset
 from okama.common.error import ShortPeriodLengthError
 from tests.helpers.factories import FakeAsset, FakeCurrencyAsset
 
@@ -35,9 +34,9 @@ def test_history_combinations(fields: tuple[str, ...]) -> None:
     kwargs = {key: histories[key] for key in fields}
     if (split and "close" not in fields) or set(fields) <= {"close", "splits"} or fields == ("dividends",):
         with pytest.raises(ValueError, match="close|ror"):
-            CustomAsset("X", "USD", **kwargs)
+            ok.CustomAsset("X", "USD", **kwargs)
         return
-    asset = CustomAsset("X", "USD", **kwargs)
+    asset = ok.CustomAsset("X", "USD", **kwargs)
     pd.testing.assert_series_equal(asset.ror, RETURNS.rename("X"), atol=1e-12)
     expected = [100, 100, 110, 110]
     if "adj_close" in fields:
@@ -59,7 +58,7 @@ def test_history_combinations(fields: tuple[str, ...]) -> None:
 
 
 def test_reverse_split_and_forward_split_leave_investment_unchanged() -> None:
-    asset = CustomAsset(
+    asset = ok.CustomAsset(
         "X",
         "USD",
         close=pd.Series([100, 50, 250, 250], MONTHS),
@@ -73,7 +72,7 @@ def test_reverse_split_and_forward_split_leave_investment_unchanged() -> None:
 
 def test_payments_use_share_basis_on_each_event_date() -> None:
     prices = events([100, 95, 48, 48, 48], "2024-12-31", "2025-01-09", "2025-01-31", "2025-02-28", "2025-03-31")
-    asset = CustomAsset(
+    asset = ok.CustomAsset(
         "X",
         "USD",
         close=prices,
@@ -87,7 +86,7 @@ def test_payments_use_share_basis_on_each_event_date() -> None:
 
 
 def test_multiple_splits_in_month() -> None:
-    asset = CustomAsset(
+    asset = ok.CustomAsset(
         "X",
         "USD",
         close=pd.Series([100, 25, 25, 25], MONTHS),
@@ -102,7 +101,7 @@ def test_conflict_identifies_month_and_sources(field: str) -> None:
     inputs = {"ror": RETURNS.copy(), "adj_close": ADJUSTED.copy(), "close": CLOSE.copy(), "dividends": CASH.copy()}
     inputs[field].loc["2025-01"] += 1
     with pytest.raises(ValueError, match="FUND.*2025-01") as err:
-        CustomAsset("FUND", "USD", **inputs)
+        ok.CustomAsset("FUND", "USD", **inputs)
     expected = {
         "ror": {"ror": 1.0, "adj_close": 0.0},
         "adj_close": {"ror": 0.0, "adj_close": 1 / 49},
@@ -119,12 +118,12 @@ def assert_conflicting_returns(error: ValueError, expected: dict[str, float]) ->
 
 def test_adjusted_and_cash_returns_conflict_without_supplied_ror() -> None:
     with pytest.raises(ValueError, match="FUND.*2025-01") as err:
-        CustomAsset("FUND", "USD", adj_close=ADJUSTED, close=CLOSE, dividends=CASH * 2)
+        ok.CustomAsset("FUND", "USD", adj_close=ADJUSTED, close=CLOSE, dividends=CASH * 2)
     assert_conflicting_returns(err.value, {"adj_close": 0.0, "close + dividends": 0.02})
 
 
 def test_monthly_cash_needs_no_baseline_payment() -> None:
-    stock = CustomAsset("X", "USD", close=CLOSE, dividends=CASH.iloc[1:])
+    stock = ok.CustomAsset("X", "USD", close=CLOSE, dividends=CASH.iloc[1:])
     pd.testing.assert_series_equal(stock.ror, RETURNS.rename("X"), atol=1e-12)
     pd.testing.assert_series_equal(stock.dividends, CASH.iloc[1:].astype(float).rename("X"))
 
@@ -134,13 +133,13 @@ def test_nonzero_baseline_payment_is_outside_returns(dated: bool) -> None:
     cash = CASH.copy()
     cash.iloc[0] = 1
     with pytest.raises(ValueError, match="dividends"):
-        CustomAsset("X", "USD", close=CLOSE, dividends=cash.to_timestamp(how="end") if dated else cash)
+        ok.CustomAsset("X", "USD", close=CLOSE, dividends=cash.to_timestamp(how="end") if dated else cash)
 
 
 def test_return_tolerance_is_symmetric() -> None:
-    CustomAsset("FUND", "USD", ror=RETURNS + [0, 1.09e-7, 0], adj_close=ADJUSTED)
+    ok.CustomAsset("FUND", "USD", ror=RETURNS + [0, 1.09e-7, 0], adj_close=ADJUSTED)
     with pytest.raises(ValueError, match="2025-02"):
-        CustomAsset("FUND", "USD", ror=RETURNS + [0, 1.11e-7, 0], adj_close=ADJUSTED)
+        ok.CustomAsset("FUND", "USD", ror=RETURNS + [0, 1.11e-7, 0], adj_close=ADJUSTED)
 
 
 @pytest.mark.parametrize(
@@ -172,12 +171,12 @@ def test_invalid_history_identifies_field(field: str, bad: object) -> None:
     inputs = {"close": CLOSE, "ror": RETURNS, "dividends": CASH}
     inputs[field] = bad
     with pytest.raises((ValueError, TypeError), match=field):
-        CustomAsset("X", "USD", **inputs)
+        ok.CustomAsset("X", "USD", **inputs)
 
 
 def test_monthly_payment_in_split_month_is_ambiguous() -> None:
     with pytest.raises(ValueError, match="dividends"):
-        CustomAsset("X", "USD", close=CLOSE, dividends=CASH, splits=events([2], "2025-01-15"))
+        ok.CustomAsset("X", "USD", close=CLOSE, dividends=CASH, splits=events([2], "2025-01-15"))
 
 
 @pytest.mark.parametrize("field", ["symbol", "currency"])
@@ -185,11 +184,11 @@ def test_metadata_cannot_be_blank(field: str) -> None:
     metadata = {"symbol": "X", "currency": "USD"}
     metadata[field] = " "
     with pytest.raises(ValueError, match=field):
-        CustomAsset(**metadata, ror=RETURNS)
+        ok.CustomAsset(**metadata, ror=RETURNS)
 
 
 def test_local_portfolio_without_network() -> None:
-    fund = CustomAsset(
+    fund = ok.CustomAsset(
         "FUND",
         "USD",
         name="Fund",
@@ -206,16 +205,16 @@ def test_local_portfolio_without_network() -> None:
 
 
 def test_unknown_dividends_in_portfolio_are_not_zero() -> None:
-    x = CustomAsset("X", "USD", close=CLOSE, dividends=CASH)
-    y = CustomAsset("Y", "USD", ror=RETURNS)
+    x = ok.CustomAsset("X", "USD", close=CLOSE, dividends=CASH)
+    y = ok.CustomAsset("Y", "USD", ror=RETURNS)
     with pytest.raises(ValueError, match="Y.*dividends"):
         _ = ok.Portfolio([x, y], inflation=False).dividends
 
 
 @pytest.mark.parametrize("consumer", [ok.AssetList, ok.Portfolio, ok.EfficientFrontier, ok.EfficientFrontierSingle])
 def test_three_common_months_are_sufficient(consumer: type) -> None:
-    x = CustomAsset("X", "USD", ror=RETURNS)
-    y = CustomAsset("Y", "USD", ror=RETURNS * 2)
+    x = ok.CustomAsset("X", "USD", ror=RETURNS)
+    y = ok.CustomAsset("Y", "USD", ror=RETURNS * 2)
     result = consumer([x, y], inflation=False)
     pd.testing.assert_index_equal(result.assets_ror.index, RETURNS.index)
     np.testing.assert_allclose(result.assets_ror["X"], RETURNS)
@@ -223,16 +222,16 @@ def test_three_common_months_are_sufficient(consumer: type) -> None:
 
 @pytest.mark.parametrize("consumer", [ok.AssetList, ok.Portfolio, ok.EfficientFrontier, ok.EfficientFrontierSingle])
 def test_common_window_requires_three_months(consumer: type) -> None:
-    x = CustomAsset("X", "USD", ror=RETURNS)
-    y = CustomAsset("Y", "USD", ror=RETURNS.shift(1, freq="M"))
+    x = ok.CustomAsset("X", "USD", ror=RETURNS)
+    y = ok.CustomAsset("Y", "USD", ror=RETURNS.shift(1, freq="M"))
     with pytest.raises(ShortPeriodLengthError):
         consumer([x, y], inflation=False)
 
 
 @pytest.mark.parametrize("other", ["X", "same", "copy"])
 def test_custom_collision_before_api_lookup(other: str) -> None:
-    x = CustomAsset("X", "USD", ror=RETURNS)
-    second = {"X": "X", "same": x, "copy": CustomAsset("X", "USD", ror=RETURNS)}[other]
+    x = ok.CustomAsset("X", "USD", ror=RETURNS)
+    second = {"X": "X", "same": x, "copy": ok.CustomAsset("X", "USD", ror=RETURNS)}[other]
     with pytest.raises(ValueError, match="X"):
         ok.AssetList([x, second], inflation=False)
 
@@ -249,7 +248,7 @@ def test_mixed_history_matches_api_fixture(consumer: type, monkeypatch: pytest.M
 
     monkeypatch.setattr(ok.asset, "Asset", lookup)
     baseline = consumer(["A.US", "B.US"], inflation=False)
-    mixed = consumer([CustomAsset("LOCAL", "USD", ror=a), "B.US"], inflation=False)
+    mixed = consumer([ok.CustomAsset("LOCAL", "USD", ror=a), "B.US"], inflation=False)
     pd.testing.assert_frame_equal(mixed.assets_ror.rename(columns={"LOCAL": "A.US"}), baseline.assets_ror)
     if consumer is ok.Portfolio:
         np.testing.assert_allclose(mixed.ror, baseline.ror)
@@ -260,18 +259,18 @@ def test_mixed_history_matches_api_fixture(consumer: type, monkeypatch: pytest.M
 def test_split_after_last_dated_price_is_out_of_range() -> None:
     close = events([100, 98, 107.8, 107.8], "2024-12-31", "2025-01-31", "2025-02-28", "2025-03-10")
     with pytest.raises(ValueError, match="splits"):
-        CustomAsset("X", "USD", close=close, dividends=CASH, splits=events([2], "2025-03-12"))
+        ok.CustomAsset("X", "USD", close=close, dividends=CASH, splits=events([2], "2025-03-12"))
 
 
 def test_dated_price_before_split_retains_its_actual_share_basis() -> None:
     close = events([100, 100, 50, 50], "2024-12-31", "2025-01-29", "2025-02-28", "2025-03-31")
-    fund = CustomAsset("X", "USD", close=close, dividends=CASH * 0, splits=events([2], "2025-01-30"))
+    fund = ok.CustomAsset("X", "USD", close=close, dividends=CASH * 0, splits=events([2], "2025-01-30"))
     np.testing.assert_allclose(fund.ror, 0)
 
 
 def test_redundant_histories_must_agree_pairwise() -> None:
     with pytest.raises(ValueError, match="adj_close.*close"):
-        CustomAsset(
+        ok.CustomAsset(
             "X",
             "USD",
             ror=RETURNS,
@@ -291,23 +290,23 @@ def test_redundant_histories_must_agree_pairwise() -> None:
     ],
 )
 def test_reference_symbol_collision(symbol: str, currency: str, other: str | None, inflation: bool) -> None:
-    fund = CustomAsset(symbol, currency, ror=RETURNS)
+    fund = ok.CustomAsset(symbol, currency, ror=RETURNS)
     with pytest.raises(ValueError, match=symbol):
         ok.AssetList([fund, other] if other else [fund], inflation=inflation)
 
 
 def test_neutral_split_does_not_make_cash_ambiguous() -> None:
-    fund = CustomAsset("X", "USD", close=CLOSE, dividends=CASH, splits=events([1], "2025-01-15"))
+    fund = ok.CustomAsset("X", "USD", close=CLOSE, dividends=CASH, splits=events([1], "2025-01-15"))
     np.testing.assert_allclose(fund.ror, RETURNS)
 
 
 def test_zero_baseline_allowed_for_dated_payments() -> None:
     dated = CASH.to_timestamp(how="end")
-    fund = CustomAsset("X", "USD", close=CLOSE, dividends=dated)
+    fund = ok.CustomAsset("X", "USD", close=CLOSE, dividends=dated)
     np.testing.assert_allclose(fund.ror, RETURNS)
 
 
 def test_original_payments_preserved_across_splits() -> None:
     payouts = events([2, 1], "2025-01-10", "2025-01-20")
-    fund = CustomAsset("X", "USD", close=CLOSE, dividends=payouts, splits=events([2], "2025-01-15"))
+    fund = ok.CustomAsset("X", "USD", close=CLOSE, dividends=payouts, splits=events([2], "2025-01-15"))
     pd.testing.assert_series_equal(fund.dividend_events, payouts)

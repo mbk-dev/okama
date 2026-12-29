@@ -129,7 +129,7 @@ class CustomAsset:
     Notes
     -----
     Supply ror, adj_close, or both close and dividends. Redundant histories
-    must agree. Use month-end reinvestment for cash payments.
+    must agree. See :doc:`/custom_asset` for conventions and examples.
     """
 
     def __init__(
