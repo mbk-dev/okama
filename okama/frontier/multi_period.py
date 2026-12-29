@@ -12,7 +12,6 @@ from matplotlib.axes import Axes
 
 from scipy.optimize import OptimizeResult, minimize
 
-from okama.custom_asset import CustomAsset
 from okama import asset_list, settings
 from okama.common.helpers import helpers
 from okama.common.helpers.rebalancing import Rebalance
@@ -57,7 +56,7 @@ class EfficientFrontier(asset_list.AssetList):
     Parameters
     ----------
     assets : list[str]
-        List of assets. Could include tickers or asset-like objects (`Asset`, `CustomAsset`, `Portfolio`).
+        List of assets. Could include tickers or asset-like objects (`Asset`, `Portfolio`).
         Must contain at least two assets.
 
     first_date : str, default None
@@ -107,7 +106,7 @@ class EfficientFrontier(asset_list.AssetList):
 
     def __init__(
         self,
-        assets: list[str | type | CustomAsset] | None = None,
+        assets: list[str] | None = None,
         *,
         first_date: str | None = None,
         last_date: str | None = None,

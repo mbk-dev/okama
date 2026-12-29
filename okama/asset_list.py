@@ -19,7 +19,7 @@ class AssetList(make_asset_list.ListMaker):
     Parameters
     ----------
     assets : list, default None
-        List of assets. Could include tickers or asset-like objects (`Asset`, `CustomAsset`, `Portfolio`).
+        List of assets. Could include tickers or asset-like objects (`Asset`, `Portfolio`).
         If None, a single-asset list with a default ticker is used.
     first_date : str, default None
         First date of monthly return time series.
