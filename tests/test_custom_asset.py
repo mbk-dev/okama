@@ -1,3 +1,4 @@
+import re
 from itertools import combinations
 
 import numpy as np
@@ -102,7 +103,38 @@ def test_conflict_identifies_month_and_sources(field: str) -> None:
     inputs[field].loc["2025-01"] += 1
     with pytest.raises(ValueError, match="FUND.*2025-01") as err:
         CustomAsset("FUND", "USD", **inputs)
-    assert field in str(err.value)
+    expected = {
+        "ror": {"ror": 1.0, "adj_close": 0.0},
+        "adj_close": {"ror": 0.0, "adj_close": 1 / 49},
+        "close": {"ror": 0.0, "close + dividends": 0.01},
+        "dividends": {"ror": 0.0, "close + dividends": 0.01},
+    }
+    assert_conflicting_returns(err.value, expected[field])
+
+
+def assert_conflicting_returns(error: ValueError, expected: dict[str, float]) -> None:
+    pairs = re.findall(r"(ror|adj_close|close \+ dividends) gives ([-+0-9.eE]+)", str(error))
+    assert {source: float(value.rstrip(".")) for source, value in pairs} == pytest.approx(expected)
+
+
+def test_adjusted_and_cash_returns_conflict_without_supplied_ror() -> None:
+    with pytest.raises(ValueError, match="FUND.*2025-01") as err:
+        CustomAsset("FUND", "USD", adj_close=ADJUSTED, close=CLOSE, dividends=CASH * 2)
+    assert_conflicting_returns(err.value, {"adj_close": 0.0, "close + dividends": 0.02})
+
+
+def test_monthly_cash_needs_no_baseline_payment() -> None:
+    stock = CustomAsset("X", "USD", close=CLOSE, dividends=CASH.iloc[1:])
+    pd.testing.assert_series_equal(stock.ror, RETURNS.rename("X"), atol=1e-12)
+    pd.testing.assert_series_equal(stock.dividends, CASH.iloc[1:].astype(float).rename("X"))
+
+
+@pytest.mark.parametrize("dated", [True, False])
+def test_nonzero_baseline_payment_is_outside_returns(dated: bool) -> None:
+    cash = CASH.copy()
+    cash.iloc[0] = 1
+    with pytest.raises(ValueError, match="dividends"):
+        CustomAsset("X", "USD", close=CLOSE, dividends=cash.to_timestamp(how="end") if dated else cash)
 
 
 def test_return_tolerance_is_symmetric() -> None:
@@ -180,11 +212,21 @@ def test_unknown_dividends_in_portfolio_are_not_zero() -> None:
         _ = ok.Portfolio([x, y], inflation=False).dividends
 
 
-def test_common_window_requires_three_months() -> None:
+@pytest.mark.parametrize("consumer", [ok.AssetList, ok.Portfolio, ok.EfficientFrontier, ok.EfficientFrontierSingle])
+def test_three_common_months_are_sufficient(consumer: type) -> None:
+    x = CustomAsset("X", "USD", ror=RETURNS)
+    y = CustomAsset("Y", "USD", ror=RETURNS * 2)
+    result = consumer([x, y], inflation=False)
+    pd.testing.assert_index_equal(result.assets_ror.index, RETURNS.index)
+    np.testing.assert_allclose(result.assets_ror["X"], RETURNS)
+
+
+@pytest.mark.parametrize("consumer", [ok.AssetList, ok.Portfolio, ok.EfficientFrontier, ok.EfficientFrontierSingle])
+def test_common_window_requires_three_months(consumer: type) -> None:
     x = CustomAsset("X", "USD", ror=RETURNS)
     y = CustomAsset("Y", "USD", ror=RETURNS.shift(1, freq="M"))
     with pytest.raises(ShortPeriodLengthError):
-        ok.AssetList([x, y], inflation=False)
+        consumer([x, y], inflation=False)
 
 
 @pytest.mark.parametrize("other", ["X", "same", "copy"])
