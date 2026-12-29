@@ -89,8 +89,20 @@ class ListMaker(ABC):
         ) = self._make_list(first_date=first_date, last_date=last_date).values()
         self._requested_first_date = first_date
         self._requested_last_date = last_date
+        self._nominal_start = self._history_start
+        self._nominal_end = self._history_end
+        self._nominal_assets_ror = self._assets_ror.loc[self._nominal_start : self._nominal_end]
+        self._set_history_window(inflation, custom)
+
+    def _set_history_window(self, inflation: bool, custom: list[CustomAsset]) -> None:
+        """Apply the inflation bounds to the requested, currency-adjusted history."""
+        self._history_start = self._nominal_start
+        self._history_end = self._nominal_end
         self._dates_loaded = False
         if inflation:
+            ccy = self._currency.ticker
+            first_date = self._requested_first_date
+            last_date = self._requested_last_date
             self.inflation: str = f"{ccy}.INFL"
             self._inflation_instance = macro.Inflation(self.inflation, first_date, last_date)
             self.inflation_first_date: pd.Timestamp = self._inflation_instance.first_date
@@ -102,7 +114,7 @@ class ListMaker(ABC):
                     f"{self.inflation} data ending at {self.inflation_last_date:%Y-%m}. "
                     "Use inflation=False to retain the available nominal asset window.",
                     UserWarning,
-                    stacklevel=2,
+                    stacklevel=3,
                 )
             self._history_end = min(self._history_end, self.inflation_last_date)
             self.inflation_ts: pd.Series = self._inflation_instance.values_monthly.loc[
@@ -111,7 +123,9 @@ class ListMaker(ABC):
             # Add inflation to the date range dict
             self._assets_first_dates.update({self.inflation: self.inflation_first_date})
             self._assets_last_dates.update({self.inflation: self.inflation_last_date})
-        self._assets_ror: pd.DataFrame = self._assets_ror[self._history_start : self._history_end]
+            self._assets_ror = self._nominal_assets_ror.loc[self._history_start : self._history_end]
+        else:
+            self._assets_ror = self._nominal_assets_ror
         if custom and len(self._assets_ror) < 3:
             raise ShortPeriodLengthError("The common history must include at least 3 months.")
         self.period_length: float = round(
