@@ -20,6 +20,27 @@ from okama.common.helpers import helpers
 from okama.common.error import ShortPeriodLengthError, SymbolNotFoundError
 
 
+class _HistoryField:
+    """Check member history on read while preserving existing pickle keys."""
+
+    def __set_name__(self, owner: type, name: str) -> None:
+        self.name = name
+
+    def __get__(self, obj: "ListMaker | None", owner: type) -> Any:
+        if obj is None:
+            return self
+        if self.name not in vars(obj):
+            raise AttributeError(self.name)
+        obj._sync_member_history()
+        return vars(obj)[self.name]
+
+    def __set__(self, obj: "ListMaker", value: Any) -> None:
+        vars(obj)[self.name] = value
+
+    def __delete__(self, obj: "ListMaker") -> None:
+        del vars(obj)[self.name]
+
+
 class ListMaker(ABC):
     """
     Abstract base class for building an asset list.
@@ -46,6 +67,11 @@ class ListMaker(ABC):
         as the inflation data is usually published with a one-month delay.
         With `inflation=False`, some properties like real return are not available.
     """
+
+    currencies = _HistoryField()
+    pl = _HistoryField()
+    period_length = _HistoryField()
+    inflation_ts = _HistoryField()
 
     @data_request_scope()
     def __init__(
@@ -92,7 +118,32 @@ class ListMaker(ABC):
         self._nominal_start = self._history_start
         self._nominal_end = self._history_end
         self._nominal_assets_ror = self._assets_ror.loc[self._nominal_start : self._nominal_end]
+        # Each member has already synchronized when _make_list read its dates.
+        # Keep references, not process-local ids, so shared nodes survive pickling.
+        self._member_history_revisions: dict[ListMaker, int] = {}
+        for item in self.asset_obj_dict.values():
+            if hasattr(item, "_history_revision"):
+                self._member_history_revisions[item] = item._history_revision
+                self._member_history_revisions.update(item._member_history_revisions)
         self._set_history_window(inflation, custom)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        if "_member_history_revisions" not in state:
+            # A legacy nested snapshot cannot prove that it is current.
+            self._member_history_revisions = {
+                item: -1 for item in self.asset_obj_dict.values() if hasattr(item, "_history_revision")
+            }
+
+    def _sync_member_history(self) -> None:
+        if self._member_history_revisions:
+            for member, revision in self._member_history_revisions.items():
+                if member._history_revision != revision:
+                    self._member_changed(member)
+                    return
+
+    def _member_changed(self, member: "ListMaker") -> None:
+        raise ValueError(f"Nested portfolio history changed for {member.symbol}; rebuild {type(self).__name__}.")
 
     def _set_history_window(self, inflation: bool, custom: list[CustomAsset]) -> None:
         """Apply the inflation bounds to the requested, currency-adjusted history."""
@@ -152,6 +203,7 @@ class ListMaker(ABC):
 
     @property
     def first_date(self) -> pd.Timestamp:
+        self._sync_member_history()
         return self._history_start
 
     @first_date.setter
@@ -160,6 +212,7 @@ class ListMaker(ABC):
 
     @property
     def last_date(self) -> pd.Timestamp:
+        self._sync_member_history()
         return self._history_end
 
     @last_date.setter
@@ -167,6 +220,7 @@ class ListMaker(ABC):
         self._history_end = value
 
     def _load_history_dates(self) -> None:
+        self._sync_member_history()
         if self._dates_loaded:
             return
         for symbol, item in [*self.asset_obj_dict.items(), (self._currency.ticker, self._currency)]:
@@ -519,9 +573,9 @@ class ListMaker(ABC):
             DataFrame with assets' rate of return and inflation.
         """
         if hasattr(self, "inflation"):
-            return pd.concat([self._assets_ror, self.inflation_ts], axis=1, join="inner")
+            return pd.concat([self.assets_ror, self.inflation_ts], axis=1, join="inner")
         else:
-            return self._assets_ror
+            return self.assets_ror
 
     def _validate_period(self, period: Any) -> None:
         """
@@ -596,6 +650,7 @@ class ListMaker(ABC):
         pd.DataFrame
             Monthly dividend time series for all assets.
         """
+        self._sync_member_history()
         if remove_forecast and not self._assets_dividends_ts.empty:
             return self._assets_dividends_ts
         if fx_rates is None:
@@ -655,6 +710,7 @@ class ListMaker(ABC):
         pd.DataFrame
             Monthly time series of LTM dividend yield for each asset.
         """
+        self._sync_member_history()
         if self._dividend_yield.empty:
             frame = {}
             fx_rates: dict[str, pd.Series] = {}
@@ -742,6 +798,7 @@ class ListMaker(ABC):
         DataFrame
             Rate of return monthly data.
         """
+        self._sync_member_history()
         return self._assets_ror
 
     @property
@@ -766,6 +823,7 @@ class ListMaker(ABC):
 
     @data_request_scope()
     def _get_assets_close_monthly(self, fx_rates: dict[str, pd.Series]) -> pd.DataFrame:
+        self._sync_member_history()
         series_list = []
         for x in self.asset_obj_dict.values():
             series = (
@@ -897,6 +955,7 @@ class ListMaker(ABC):
         ... )
         >>> plt.show()
         """
+        self._sync_member_history()
         risk_monthly = self._assets_ror.std()
         mean_return_monthly = self._assets_ror.mean()
         risks = helpers.Float.annualize_risk(risk_monthly, mean_return_monthly)

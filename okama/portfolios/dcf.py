@@ -123,6 +123,8 @@ class PortfolioDCF:
     @property
     def discount_rate(self) -> float:
         """Annual effective discount rate for this DCF."""
+        if self.parent is not None:
+            self.parent._sync_member_history()
         return self._discount_rate
 
     @discount_rate.setter
@@ -224,6 +226,7 @@ class PortfolioDCF:
     def _require_portfolio(self) -> core.Portfolio:
         if self.parent is None:
             raise ValueError("This operation requires a portfolio with historical data.")
+        self.parent._sync_member_history()
         return self.parent
 
     def wealth_index(

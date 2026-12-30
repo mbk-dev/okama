@@ -248,7 +248,10 @@ class FinPlan:
                 )
         revisions = tuple(stage.portfolio._history_revision for stage in self.stages)
         if revisions != self._history_revisions:
-            self.clear_cache()
+            if getattr(self, "_infer_discount_rate", False) and revisions[0] != self._history_revisions[0]:
+                self.discount_rate = None
+            else:
+                self.clear_cache()
             self._history_revisions = revisions
 
     def __repr__(self) -> str:
@@ -333,6 +336,8 @@ class FinPlan:
     @property
     def discount_rate(self) -> float:
         """Annual effective discount rate used for the whole horizon."""
+        if getattr(self, "_infer_discount_rate", False) and hasattr(self.base_portfolio, "inflation"):
+            self._check_portfolios()
         return self._discount_rate
 
     @discount_rate.setter
@@ -346,6 +351,7 @@ class FinPlan:
         else:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
+        self._infer_discount_rate = discount_rate is None
         if discount_rate is None:
             source = (
                 "first stage inflation CAGR"

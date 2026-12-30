@@ -274,6 +274,16 @@ class MonteCarlo:
             self._seed = seed
             self._reset_draw()
 
+    @property
+    def ror(self) -> pd.Series | None:
+        if self.parent is not None:
+            self.parent.parent._sync_member_history()
+        return self.__dict__["ror"]
+
+    @ror.setter
+    def ror(self, value: pd.Series | None) -> None:
+        self.__dict__["ror"] = value
+
     def _set_standalone_parameters(
         self, distribution: str, distribution_parameters: tuple | None, period: int, mc_number: int, seed: int | None
     ) -> None:
@@ -585,6 +595,8 @@ class MonteCarlo:
         >>> pf.dcf.mc.monte_carlo_returns_ts.shape
         (96, 5000)
         """
+        if self.parent is not None:
+            self.parent.parent._sync_member_history()
         if self._returns_ts_cache is None:
             self._returns_ts_cache = self._generate_returns_ts()
         return self._returns_ts_cache

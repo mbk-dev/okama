@@ -364,6 +364,7 @@ class Portfolio(PortfolioHistory):
         >>> pf.ror.plot(kind="bar")
         >>> plt.show()
         """
+        self._sync_member_history()
         if self._ror.empty:
             self._ror = self._calculate_returns(self.assets_ror)
         return self._ror
