@@ -33,6 +33,10 @@ inflation uses a scaled series and dividends follow a quarterly schedule.
 The histories end in December 2024. The figures illustrate calculations and
 do not represent historical performance. Unknown symbols fail the example.
 
+The plot setup seeds Python and NumPy. For Monte Carlo plots that create
+their own generator, Sphinx includes the seed in the displayed example
+and executes that same code.
+
 Sphinx renders the saved outputs of the four linked notebooks in
 ``examples/`` with the usual nbsphinx automatic execution policy.
 Running notebooks separately or running the examples outside Sphinx still

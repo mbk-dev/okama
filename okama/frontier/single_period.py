@@ -8,6 +8,7 @@ from matplotlib.axes import Axes
 
 from scipy.optimize import minimize
 
+from okama.custom_asset import CustomAsset
 from okama import asset_list
 from okama.common.helpers import helpers
 
@@ -28,7 +29,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
     Parameters
     ----------
     assets : list, default None
-        List of assets. Could include tickers or asset like objects (Asset, Portfolio).
+        List of assets. Could include tickers or asset-like objects (Asset, CustomAsset, Portfolio).
         If None a single asset list with a default ticker is used.
 
     first_date : str, default None
@@ -67,7 +68,7 @@ class EfficientFrontierSingle(asset_list.AssetList):
 
     def __init__(
         self,
-        assets: list[str | type] | None = None,
+        assets: list[str | type | CustomAsset] | None = None,
         *,
         first_date: str | None = None,
         last_date: str | None = None,

@@ -3,6 +3,7 @@
 from contextlib import ExitStack
 import json
 import random
+import re
 from typing import TYPE_CHECKING
 from unittest.mock import patch
 from zlib import crc32
@@ -78,16 +79,22 @@ def connect(
     return values.loc[start:end].to_timestamp().to_csv(index_label="Date")
 
 
-def label_plots(app: "Sphinx", what: str, name: str, obj: object, options: object, lines: list[str]) -> None:
-    """Label the plot directives emitted by numpydoc."""
+def prepare_plots(app: "Sphinx", what: str, name: str, obj: object, options: object, lines: list[str]) -> None:
+    """Label numpydoc plots and show the seed in the code Matplotlib executes."""
+    if ".. plot::" not in lines:
+        return
     for index, line in enumerate(lines):
         if line == ".. plot::":
             lines.insert(index + 1, "   :caption: Illustration using synthetic data.")
+        elif ".PortfolioDCF." in name:
+            call = re.fullmatch(r"(\s*>>> pf\.dcf\.set_mc_parameters\([^()]+)(\)\s*(?:#.*)?)", line)
+            if call and not re.search(r"\bseed\s*=", call[1]):
+                lines[index] = f"{call[1]}, seed=42{call[2]}"
 
 
 def setup(app: "Sphinx") -> None:
     """Limit the replacement and namespace lookups to this Sphinx build."""
-    app.connect("autodoc-process-docstring", label_plots)
+    app.connect("autodoc-process-docstring", prepare_plots)
     app.connect("env-before-read-docs", use_local_data)
 
 

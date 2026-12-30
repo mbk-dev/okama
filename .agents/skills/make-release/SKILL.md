@@ -39,64 +39,15 @@ and tracked files.
 Run `uv lock --upgrade` and `uv sync`. Keep uv.lock local. Record significant
 changes for the notes and preserve declared dependency ranges.
 
-## 2. Test before changing the version
+## 2–4. Validate the preparation changes
 
-Check host capacity and limit nested parallelism. Run the full suite in the
-worktree environment and execute every notebook serially with its own temporary
-kernel registration. Run this block in one shell and check the exit status.
-
-```bash
-set -e
-uv run --no-sync pytest tests -q
-uv run --no-sync python - <<'PY'
-import os
-import subprocess
-import sys
-import tempfile
-
-with tempfile.TemporaryDirectory() as root:
-    os.environ["JUPYTER_PATH"] = f"{root}/share/jupyter"
-    subprocess.run([sys.executable, "-m", "ipykernel", "install", "--prefix", root,
-                    "--name", "python3", "--display-name", "Python 3"], check=True)
-    subprocess.run([sys.executable, "-m", "pytest", "--nbmake", "--nbmake-kernel=python3",
-                    "-n=1", "examples", "-q"], check=True)
-PY
-```
-
-Read the minimum Python from project.requires-python. Test imports and the full
-unit suite on that interpreter using a fresh separate environment. The main
-run covers this step only when it already uses the minimum. Keep the main
-environment intact. For the current constraint format use the following.
-
-```bash
-set -e
-MIN=$(uv run --no-sync python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["requires-python"].split(">=")[1].split(",")[0])')
-MIN_ENV=$(mktemp -d)/minimum
-UV_PROJECT_ENVIRONMENT="$MIN_ENV" uv sync --python "$MIN" --no-default-groups --group test
-"$MIN_ENV/bin/python" -c 'import sys, okama; print(sys.version, okama.__file__, okama.__version__)'
-"$MIN_ENV/bin/python" -m pytest tests -q
-uv run --no-sync python -V
-```
-
-Confirm the minimum interpreter and import path. Check that the Tests workflow
-covers every supported Python version. Resolve failures before proceeding.
-
-## 3–4. Lint and documentation
-
-Run both Ruff checks and all pre-commit hooks. Review any fixes, rerun both
-checks after edits and keep unrelated changes separate.
-
-```bash
-set -e
-uv run ruff check .
-uv run ruff format --check .
-uv run pre-commit run --all-files
-uv run python -m sphinx -E -b html docs docs/_build/html
-```
-
-Inspect Sphinx output for tracebacks, failed plots and new warnings even on a
-zero exit. Use the existing autosummary configuration. Check .readthedocs.yml
-for parity with hosted builds. Resolve missing Pandoc before retrying.
+Use the development evidence procedure in CONTRIBUTING.md. Select tests
+for changes to dependencies and release metadata, plus adjacent regressions
+by risk. Verify the local interpreter, import path and minimum supported
+version against pyproject.toml and the release matrix in tests.yml.
+Run both Ruff checks locally and record documentation validation when applicable.
+Full matrix, hooks, Sphinx validation and notebook execution belong to the
+promotion PR. Check Pandoc availability before reproducing a docs failure.
 
 ## 5–7. Version, CHANGELOG.md and requirements
 
@@ -117,33 +68,32 @@ requirements.txt and the docs group against docs/requirements.txt.
 
 ## 8. Integrate through protected branches
 
-Inspect staged paths, secrets and the complete outgoing range. For the
-preparation PR, build local candidates from the reviewed worktree in a
-temporary directory and run the metadata and strict Twine checks in step 11.
-Only the final tagged artifacts qualify for publication.
+Inspect staged paths, secrets and the complete outgoing range.
+Commit with `chore(release): prepare vX.Y.Z`. Push the preparation branch
+and open a PR into dev. Link the release task and follow CONTRIBUTING.md
+for the scoped issue report. Require current Gitleaks and
+ai-inspector/acceptance, including three PASS reviews. Refresh evidence
+after head or base changes. Mark the preparation PR ready when complete and
+wait for automatic merge into dev. Confirm that GitHub merged the reviewed
+head, fetch dev and verify that it contains the resulting merge commit.
+Reconcile an uncertain result before any further merge attempt.
 
-```bash
-set -e
-CANDIDATE_DIR=$(mktemp -d)
-uv build --no-sources --out-dir "$CANDIDATE_DIR"
-uvx --from twine twine check --strict "$CANDIDATE_DIR"/*.whl "$CANDIDATE_DIR"/*.tar.gz
-```
+Compare fresh origin/master..origin/dev with the reviewed changes.
+Reconcile intervening commits. Open the promotion PR from this repository's
+dev to master. Verify the source repository, branch, head, base and current
+PR merge SHA. Require Release gate and Promotion source success on that
+candidate. Verify the latest gate notice names the PR, base, head and merge
+SHA and the independent check comes from the configured App. Inspect all
+Python jobs, Ruff, pre-commit, Sphinx build and validation, every example,
+version and changelog, wheel and sdist with strict Twine, full source audit
+and CodeQL. Failed, cancelled, missing, skipped or stale results block
+promotion. Recheck after any revision change. Use the project CI waiting
+policy. The independent publisher does not use the AI review service.
 
-Commit with `chore(release): prepare vX.Y.Z`. Push the preparation branch.
-Use a PR into dev with the linked release task, acceptance criteria and evidence.
-Verify required checks on the exact head, including the Python matrix, Lint,
-package build and ai-inspector/acceptance. Confirm the Release preparation
-job actually passed on this head. A skipped job leaves the notebook and
-pre-commit checks unverified. Merge normally with the checked head
-SHA. Fetch and verify the resulting dev commit and its CI.
-
-Compare fresh origin/master..origin/dev with the reviewed changes. Reconcile
-any intervening commits. Promote dev to master by PR. Verify all applicable
-checks including ai-inspector/release according to project policy. Respect
-any selected full review. Inspect CodeQL and other applicable workflows.
-Merge the verified head through branch protection. Check the final master SHA,
-its tree against the approved release tree, package metadata and its own CI.
-Use the project CI waiting policy. A stale result or pending gate blocks publication.
+For a dry run record the candidate SHA, run URLs, validated artifact
+source-sha.txt and verified SHA256SUMS. Stop before merge, tagging or upload.
+For an authorized release merge the verified head through branch protection.
+Check the final master tree against the approved candidate and verify metadata.
 
 Create an annotated vX.Y.Z tag on that exact master SHA. Push only that tag.
 Verify its peeled remote commit before creating the release.
@@ -190,10 +140,9 @@ test "$(git rev-parse HEAD)" = "$(git rev-parse "$VER^{commit}")"
 ARTIFACT_DIR=$(mktemp -d)
 ```
 
-Use the validated Tests workflow artifact for the exact tagged master push
-or build from a clean checkout of that commit with
-`uv build --no-sources --out-dir "$ARTIFACT_DIR"`. Use a fresh version-specific
-directory. Check the workflow source-sha.txt and SHA256SUMS when downloading.
+Build fresh distributions from a clean checkout of the verified tagged
+master commit with `uv build --no-sources --out-dir "$ARTIFACT_DIR"`.
+PR artifacts are dry-run evidence only.
 Inspect wheel METADATA and sdist PKG-INFO for name, version and Requires-Python.
 Verify archive contents and preserve both files and their digests.
 

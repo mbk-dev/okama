@@ -10,6 +10,7 @@ import pandas as pd
 import scipy.stats
 
 import okama.portfolios.dcf as dcf
+from okama.custom_asset import CustomAsset
 from okama import settings
 from okama.api.request_scope import data_request_scope
 from okama.common.helpers.rebalancing import Rebalance
@@ -29,7 +30,7 @@ class Portfolio(make_asset_list.ListMaker):
     Parameters
     ----------
     assets : list, default None
-        Tickers or asset-like objects (Asset or Portfolio). Defaults to the configured ticker.
+        Tickers or asset-like objects (Asset, CustomAsset or Portfolio). Defaults to the configured ticker.
     first_date : str, default None
         First month of returns. Defaults to the earliest common month.
     last_date : str, default None
@@ -49,7 +50,7 @@ class Portfolio(make_asset_list.ListMaker):
 
     def __init__(
         self,
-        assets: list[str] | None = None,
+        assets: list[str | type | CustomAsset] | None = None,
         *,
         first_date: str | None = None,
         last_date: str | None = None,
@@ -868,26 +869,25 @@ class Portfolio(make_asset_list.ListMaker):
         Examples
         --------
         >>> pf = ok.Portfolio(["SPY.US", "BND.US"], ccy="USD", last_date="07-2021")
-        >>> pf.dividends
+        >>> pf.dividends.head(2)
         2007-05    0.849271
         2007-06    3.928855
-        2007-07    1.551262
-        2007-08    2.023148
-        2007-09    4.423416
-                     ...
-        2021-03    6.155337
-        2021-04    3.019478
-        2021-05    2.056836
-        2021-06    6.519521
-        2021-07    2.114071
-        Freq: M, Name: portfolio_2951.PF, Length: 171, dtype: float64
+        Freq: M, Name: portfolio_2951.PF, dtype: float64
         """
         fx_rates: dict[str, pd.Series] = {}
         dividends = self._get_assets_dividends(fx_rates=fx_rates)
         prices = self._get_assets_close_monthly(fx_rates)
-        s = (dividends * self._number_of_securities(prices)).sum(axis=1)
-        s = s.rename(self.symbol)
-        return s
+        local = [key for key, item in self.asset_obj_dict.items() if isinstance(item, CustomAsset)]
+        if not local:
+            return (dividends * self._number_of_securities(prices)).sum(axis=1).rename(self.symbol)
+        # Local total returns include month-end reinvestment. Recover shares before that purchase.
+        wealth = self.rebalancing_strategy.wealth_ts(
+            self.weights, self.assets_ror, calculate_assets_wealth_indexes=True
+        )
+        shares = wealth.assets_wealth_indexes.loc[prices.index, local] / (prices[local] + dividends[local])
+        if len(local) < len(self.symbols):
+            shares = shares.combine_first(self._number_of_securities(prices).loc[prices.index])
+        return (dividends * shares).sum(axis=1).rename(self.symbol)
 
     @property
     def dividend_yield(self) -> pd.Series:
