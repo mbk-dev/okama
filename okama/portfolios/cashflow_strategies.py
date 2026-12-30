@@ -158,6 +158,7 @@ class CashFlow:
                 raise
 
     def _set_indexation(self, indexation: str | float | None) -> None:
+        requested = indexation
         if indexation is None or indexation == "inflation":
             if hasattr(self.portfolio, "inflation"):
                 indexation = self.portfolio.get_cagr().iloc[-1].loc[self.portfolio.inflation]
@@ -167,6 +168,7 @@ class CashFlow:
                 indexation = settings.DEFAULT_DISCOUNT_RATE
         else:
             validators.validate_real("indexation", indexation)
+        self._indexation_input = requested
         self._indexation = indexation
         self._clear_cf_cache()
 
