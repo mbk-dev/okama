@@ -59,6 +59,15 @@ Use separate strategy objects for standalone and portfolio-backed forecasts.
 Recompute saved historical cash-flow results if you edited a schedule in place.
 When comparing nominal and inflation-adjusted results, align dates first.
 
+When you change `Portfolio.first_date`, `last_date` or `currency` with
+inflation enabled, the automatic discount and indexation rates are recalculated
+from the updated history. Set explicit numeric rates to keep them fixed.
+
+**Known limitation.** For `FinPlan` stage payments, edit `time_series_dic` to
+validate the payment months. A payment added directly to `time_series` outside
+its stage can be omitted from forecasts and backtests.
+[Track the fix](https://github.com/mbk-dev/okama/issues/290)
+
 ## [4.1.2] - 2026-12-17
 
 okama 4.1.2 fixes a failure when building the efficient frontier for
