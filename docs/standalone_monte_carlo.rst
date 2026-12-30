@@ -49,9 +49,9 @@ remains in each scenario.
 Choose a monthly model
 ----------------------
 
-Use **decimal monthly simple returns** for the model. For example, a mean
+By default, supply **decimal monthly simple returns**. For example, a mean
 of ``0.005`` represents 0.5% per month. Supply every parameter as a finite
-number. There is no automatic conversion from annual inputs.
+number.
 
 .. list-table::
    :header-rows: 1
@@ -84,6 +84,41 @@ returns before cash flows. ``percentile_inverse_cagr(0.05)`` reports the
 percentile rank of a 5% CAGR. Normal and Student's t draws can fall below
 −100%. These returns are kept as drawn. Negative growth factors can make
 CAGR misleading or undefined over several years.
+
+Start from annual assumptions
+-----------------------------
+
+Set ``annual=True`` to specify the mean and standard deviation of the
+one-year simple return. For example, use 7% expected return and 15% risk
+to simulate ten years of monthly lognormal returns.
+
+.. code-block:: python
+
+    import okama as ok
+
+    forecast = ok.MonteCarlo(
+        distribution="lognorm",
+        distribution_parameters=(0.07, 0.15),
+        annual=True,
+        period=10,
+        mc_number=1_000,
+        seed=42,
+    )
+    assert forecast.monte_carlo_returns_ts.shape == (120, 1_000)
+
+Use ``(mean, risk)`` for both ``norm`` and ``lognorm``. For Student's t,
+include the degrees of freedom first, for example ``(8, 0.07, 0.15)``.
+Supply a mean above −100% and positive risk. Only ``norm`` accepts zero risk.
+
+The conversion assumes independent monthly returns and accounts for
+compounding. The 7% input describes the arithmetic mean across one-year
+outcomes. Individual paths can have very different ten-year CAGRs.
+
+The model converts the inputs once. Reading or assigning
+``forecast.distribution_parameters`` always uses the monthly format above.
+To supply new annual assumptions through a DCF, pass ``annual=True`` to
+``set_mc_parameters`` on that call. Annual inputs must be complete even
+when the DCF has portfolio history.
 
 Compare cash flows
 ------------------

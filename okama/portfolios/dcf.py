@@ -165,6 +165,8 @@ class PortfolioDCF:
         period: int = 1,
         mc_number: int = 100,
         seed: int | None = None,
+        *,
+        annual: bool = False,
     ) -> None:
         """
         Set the distribution, horizon and seed for the simulation.
@@ -178,19 +180,25 @@ class PortfolioDCF:
         distribution : {'norm', 'lognorm', 't'}, default 'norm'
             Monthly return distribution.
         distribution_parameters : tuple or None, default None
-            Monthly parameters as described in `MonteCarlo`.
+            Monthly parameters by default, as described in `MonteCarlo`.
         period : int, default 1
             Forecast horizon in years.
         mc_number : int, default 100
             Number of paths.
         seed : int or None, default None
             Random seed for reproducible draws.
+        annual : bool, default False
+            Supply complete annual simple return moments as (mean, risk)
+            for norm and lognorm or (df, mean, risk) for t. As in
+            `MonteCarlo`, risk is the standard deviation. The model stores
+            monthly parameters and continues to simulate monthly returns.
 
         Examples
         --------
         >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")
         >>> pf.dcf.set_mc_parameters(distribution="t", distribution_parameters=(3, None, None))
         """
+        distribution_parameters = mc_module._monthly_parameters(distribution, distribution_parameters, annual)
         if self.parent is None:
             self.mc._set_standalone_parameters(distribution, distribution_parameters, period, mc_number, seed)
             return
