@@ -40,6 +40,9 @@ class AssetList(make_asset_list.ListMaker):
         With `inflation=False`, some properties like real return are not available.
     """
 
+    def _member_changed(self, member: make_asset_list.ListMaker) -> None:
+        raise ValueError(f"Nested portfolio history changed for {member.symbol}; rebuild {type(self).__name__}.")
+
     def __repr__(self):
         dic = {
             "assets": self.symbols,
