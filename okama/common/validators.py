@@ -129,16 +129,39 @@ def validate_distribution_parameters(distr: str, param: tuple) -> None:
             raise ValueError("Unknown distribution.")
 
 
-def validate_standalone_parameters(distribution: str, parameters: tuple | None) -> tuple[float, ...]:
-    """Validate a complete monthly model before any fitting or location normalization."""
-    validate_distribution(distribution)
+def _validate_complete_parameters(parameters: tuple | None) -> tuple[float, ...]:
+    """Require finite numeric inputs for an explicitly specified model."""
     if not isinstance(parameters, (tuple, list)) or any(
         isinstance(x, bool) or not isinstance(x, numbers.Real) for x in parameters
     ):
-        raise ValueError("Standalone distribution parameters must be complete real numbers.")
+        raise ValueError("Distribution parameters must be complete real numbers.")
     values = tuple(float(x) for x in parameters)
     if not all(math.isfinite(x) for x in values):
         raise ValueError("Distribution parameters must be finite.")
+    return values
+
+
+def validate_annual_parameters(distribution: str, parameters: tuple | None) -> tuple[float, ...]:
+    """Validate explicit annual simple return moments before monthly conversion."""
+    validate_distribution(distribution)
+    values = _validate_complete_parameters(parameters)
+    if distribution == "t":
+        if len(values) != 3 or values[0] <= 2:
+            raise ValueError("Annual t parameters must be (df, mean, risk) with df above 2.")
+    elif len(values) != 2:
+        raise ValueError(f"Annual {distribution} parameters must be (mean, risk).")
+    mean, risk = values[-2:]
+    if mean <= -1:
+        raise ValueError("Annual mean return must be greater than -1.")
+    if risk < 0 or (risk == 0 and distribution != "norm"):
+        raise ValueError(f"Annual {distribution} risk must be positive. Only norm allows zero risk.")
+    return values
+
+
+def validate_standalone_parameters(distribution: str, parameters: tuple | None) -> tuple[float, ...]:
+    """Validate a complete monthly model before any fitting or location normalization."""
+    validate_distribution(distribution)
+    values = _validate_complete_parameters(parameters)
     validate_distribution_parameters(distribution, values)
     if distribution == "norm" and values[1] < 0:
         raise ValueError("Normal sigma must be nonnegative.")
