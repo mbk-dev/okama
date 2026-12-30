@@ -37,6 +37,9 @@ Compare calendar-based, threshold-based, and hybrid portfolio rebalancing strate
 12. [active fund performance](https://github.com/mbk-dev/okama/blob/master/examples/12%20active%20fund%20performance.ipynb)
 Estimate Jensen’s alpha with historical Treasury bill returns. Compare Value Trust, Magellan, Contrafund and Berkshire Hathaway across periods.
 
+13. [custom assets](13%20custom%20assets.ipynb)
+Import strategy returns, account for dividends and splits, and combine local holdings with ETFs in portfolios and efficient frontiers.
+
 ## Running the notebooks
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), clone the
