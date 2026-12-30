@@ -1728,10 +1728,8 @@ class EfficientFrontier(asset_list.AssetList):
 
         >>> ef4 = ok.EfficientFrontier(assets=ls4, ccy=curr, n_points=100)
         >>> df4 = ef4.ef_points
-        >>> fig = plt.figure()
         >>> # Plot Efficient Frontier for every pair of assets. Optimized portfolios will have 2 assets.
-        >>> ef4.plot_pair_ef()  # CAGR is used for optimized portfolios.
-        >>> ax = plt.gca()
+        >>> ax = ef4.plot_pair_ef()  # CAGR is used for optimized portfolios.
         >>> # Plot the full Efficient Frontier for 4 asset portfolios.
         >>> ax.plot(df4["Risk"], df4["CAGR"], color="black", linestyle="--")
         >>> plt.show()

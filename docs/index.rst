@@ -253,6 +253,7 @@ versioned repository so they remain available alongside the hosted reports.
     performance/*
     security/*
     security-ci
+    offline-build
 
 Indices and tables
 ******************
