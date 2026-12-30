@@ -118,7 +118,7 @@ class ListMaker(ABC):
         self._nominal_start = self._history_start
         self._nominal_end = self._history_end
         self._nominal_assets_ror = self._assets_ror.loc[self._nominal_start : self._nominal_end]
-        # Each member has already synchronized when _make_list read its dates.
+        # Include indirect members with the revisions that produced their returns.
         # Keep references, not process-local ids, so shared nodes survive pickling.
         self._member_history_revisions: dict[ListMaker, int] = {}
         for item in self.asset_obj_dict.values():
@@ -143,7 +143,8 @@ class ListMaker(ABC):
                     return
 
     def _member_changed(self, member: "ListMaker") -> None:
-        raise ValueError(f"Nested portfolio history changed for {member.symbol}; rebuild {type(self).__name__}.")
+        """Allow subclasses to handle a stale snapshot before returning history."""
+        return None
 
     def _set_history_window(self, inflation: bool, custom: list[CustomAsset]) -> None:
         """Apply the inflation bounds to the requested, currency-adjusted history."""
