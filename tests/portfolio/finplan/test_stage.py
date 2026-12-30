@@ -64,3 +64,9 @@ def test_stage_rejects_norm_distribution_with_wrong_tuple_length(equity_portfoli
             distribution="norm",
             distribution_parameters=(0.01,),
         )
+
+
+def test_stage_rejects_a_parentless_strategy(equity_portfolio: ok.Portfolio) -> None:
+    strategy = ok.IndexationStrategy(parent=None)
+    with pytest.raises(ValueError, match="cashflow_parameters"):
+        ok.FinPlanStage(equity_portfolio, period=1, cashflow_parameters=strategy)

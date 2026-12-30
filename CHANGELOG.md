@@ -7,6 +7,58 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.3] - 2026-12-30
+
+okama 4.1.3 lets you reuse a loaded portfolio when changing inflation settings,
+analyze local asset histories and compare cash-flow strategies on the same
+simulated returns.
+
+### Added
+
+- `Portfolio.with_inflation(True)` requests inflation data while reusing the
+  loaded asset and exchange-rate returns. The new history covers the shared
+  months only. `Portfolio.with_inflation(False)` restores the requested asset
+  history, including months beyond the latest published inflation figure.
+  A fund that has closed still ends in its last observed month. Requesting
+  the active mode returns the same object. [Issue #240](https://github.com/mbk-dev/okama/issues/240)
+- `CustomAsset` accepts local return or price histories. Combine them with
+  market symbols in `AssetList`, `Portfolio`, `EfficientFrontier` and
+  `EfficientFrontierSingle`. Local portfolios in one currency can run offline
+  with inflation disabled.
+- `MonteCarlo` can generate monthly returns from explicit distribution
+  parameters. Share the simulation across standalone `PortfolioDCF` scenarios
+  to compare deposits and withdrawals on identical paths.
+- `PortfolioDCF.irr(real=True)` uses the portfolio's monthly inflation
+  history to calculate the annualized real money-weighted return. The
+  default remains nominal.
+
+### Changed
+
+- `PortfolioDCF.set_mc_parameters()` validates a complete standalone model
+  before replacing its simulated paths. If validation fails, the previous
+  draw remains available.
+
+### Fixed
+
+- `PortfolioDCF` refreshes historical calculations after in-place edits to
+  cash-flow schedules. `TimeSeriesStrategy` keeps edits to the payment Series
+  and `CutWithdrawalsIfDrawdown` refreshes changed withdrawal rules.
+- `Portfolio.dividends` counts the shares held before reinvesting a
+  `CustomAsset` payout. Reinvestment affects subsequent payments.
+
+### Docs
+
+- Sphinx now renders reference plots offline with synthetic data. The charts
+  illustrate calculations and do not show historical investment performance.
+- The [forecasting notebook](https://github.com/mbk-dev/okama/blob/v4.1.3/examples/10%20forecasting.ipynb)
+  now compares standalone cash-flow scenarios. New guides cover local asset
+  histories and standalone Monte Carlo forecasts.
+
+**Upgrading from 4.1.2.** Existing portfolio-based forecasts remain available.
+Use separate strategy objects for standalone and portfolio-backed forecasts.
+Recompute saved historical cash-flow results if you edited a schedule in place.
+When comparing nominal and inflation-adjusted results, align dates first.
+
 ## [4.1.2] - 2026-12-17
 
 okama 4.1.2 fixes a failure when building the efficient frontier for

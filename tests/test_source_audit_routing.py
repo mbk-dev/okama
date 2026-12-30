@@ -1,56 +1,69 @@
-"""Check the source audit selected for each supported GitHub Actions event."""
+"""Exercise audit routing for direct events and reusable workflow callers."""
 
 import re
-import unittest
 from pathlib import Path
 
+import pytest
+import yaml
+
 WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/security-audit.yml"
-ACTION = "mbk-dev/cbrapi/.github/actions/security-audit@"
-GITLEAKS_PIN = "2b32319a99d4da63644995eed3faf18faec28cea"
-FULL_PIN = "08be62bd91bcc85c04605889701a4bcd34e25a07"
+FULL_ACTION = "mbk-dev/cbrapi/.github/actions/security-audit@08be62bd91bcc85c04605889701a4bcd34e25a07"
 
 
-def selected_audits(workflow: str, event: str) -> list[tuple[str, str]]:
-    """Evaluate the workflow's event guards for the pinned audit steps."""
+@pytest.fixture
+def workflow() -> dict:
+    # Keep GitHub's "on" key as text instead of a YAML 1.1 boolean.
+    return yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def enabled(guard: str, event: str, full: bool) -> bool:
+    """Evaluate the two predicates supported by this workflow, without eval."""
+    match = re.fullmatch(r"\$\{\{\s*github\.event_name (==|!=) '([a-z_]+)' (&&|\|\|) (!?)inputs\.full\s*\}\}", guard)
+    assert match, f"Unsupported audit expression {guard}"
+    comparison, trigger, operator, negation = match.groups()
+    left = (event == trigger) == (comparison == "==")
+    right = full != bool(negation)
+    return (left and right) if operator == "&&" else (left or right)
+
+
+def test_all_prs_and_full_audit_triggers_without_push(workflow: dict) -> None:
+    triggers = workflow["on"]
+    assert set(triggers) == {"pull_request", "workflow_dispatch", "schedule", "workflow_call"}
+    assert triggers["pull_request"] == {"types": ["opened", "synchronize", "reopened", "edited"]}
+    assert triggers["workflow_call"]["inputs"]["full"] == {"type": "boolean", "required": "true"}
+
+
+@pytest.mark.parametrize(
+    ("event", "full", "expected"),
+    [
+        ("pull_request", False, "scan"),
+        ("pull_request", True, "audit"),
+        ("schedule", False, "audit"),
+        ("workflow_dispatch", False, "audit"),
+        ("workflow_dispatch", True, "audit"),
+    ],
+)
+def test_select_one_stage(workflow: dict, event: str, full: bool, expected: str) -> None:
+    steps = workflow["jobs"]["audit"]["steps"]
     selected = []
-    for step in re.split(r"^      - ", workflow, flags=re.MULTILINE)[1:]:
-        action = re.search(rf"^        uses: {re.escape(ACTION)}([0-9a-f]{{40}})$", step, re.M)
-        if not action:
+    for step in steps:
+        if "if" in step and not enabled(step["if"], event, full):
             continue
-
-        condition = re.search(r"^        if: (.+)$", step, re.M)
-        if condition:
-            expression = re.fullmatch(r"\$\{\{\s*(!?)\(([^()]*)\)\s*\}\}", condition[1])
-            if not expression:
-                raise AssertionError(f"Unsupported source audit condition: {condition[1]}")
-            negated, alternatives = expression.groups()
-            events = []
-            for term in alternatives.split(" || "):
-                predicate = re.fullmatch(r"github\.event_name == '([a-z_]+)'", term)
-                if not predicate:
-                    raise AssertionError(f"Unsupported source audit predicate: {term}")
-                events.append(predicate[1])
-            if (event in events) == bool(negated):
-                continue
-
-        stage = re.search(r"^          stage: ([a-z]+)$", step, re.M)
-        selected.append((action[1], stage[1] if stage else "all"))
-    return selected
+        if "./gitleaks git" in step.get("run", ""):
+            selected.append("scan")
+        if step.get("uses") == FULL_ACTION:
+            assert "stage" not in step["with"]
+            selected.append("audit")
+    assert selected == [expected]
 
 
-class TestSourceAuditRouting(unittest.TestCase):
-    def test_automatic_and_full_audits_select_exclusive_stages(self) -> None:
-        workflow = WORKFLOW.read_text(encoding="utf-8")
-        cases = {
-            "pull_request": [(GITLEAKS_PIN, "secrets")],
-            "push": [(GITLEAKS_PIN, "secrets")],
-            "workflow_dispatch": [(FULL_PIN, "all")],
-            "schedule": [(FULL_PIN, "all")],
-        }
-        for event, expected in cases.items():
-            with self.subTest(event=event):
-                self.assertEqual(selected_audits(workflow, event), expected)
-
-
-if __name__ == "__main__":
-    unittest.main()
+def test_scanner_fixture_and_pr_use_the_same_blocking_step(workflow: dict) -> None:
+    job = workflow["jobs"]["audit"]
+    (step,) = [s for s in job["steps"] if "./gitleaks git" in s.get("run", "")]
+    assert "continue-on-error" not in job and "continue-on-error" not in step
+    commands = [line.strip() for line in step["run"].splitlines()]
+    checksum = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    assert f"echo '{checksum}  scan.tar.gz' | sha256sum -c -" in commands
+    assert commands.index("verify_scanner") < commands.index('scan "$GITHUB_WORKSPACE" "$BASE" "$HEAD"')
+    assert "|| true" not in step["run"]
+    assert "openssl rand" not in step["run"], "Use reproducible fixture input"
