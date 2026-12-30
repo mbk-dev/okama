@@ -14,12 +14,13 @@ from okama.custom_asset import CustomAsset
 from okama import settings
 from okama.api.request_scope import data_request_scope
 from okama.common.helpers.rebalancing import Rebalance
-from okama.common import make_asset_list, validators
+from okama.common import validators
+from okama.portfolios.history import PortfolioHistory
 from okama.common.helpers import helpers, ratios
 from okama.asset_list import AssetList
 
 
-class Portfolio(make_asset_list.ListMaker):
+class Portfolio(PortfolioHistory):
     """
     Investment portfolio with target weights and a rebalancing strategy.
 
@@ -104,36 +105,6 @@ class Portfolio(make_asset_list.ListMaker):
             self.dcf._cash_flow_fv = pd.DataFrame()
         except AttributeError:
             pass
-
-    def _reload_history(self, first_date: str | None, last_date: str | None, ccy: str) -> None:
-        # Load before replacing state so failed requests leave the portfolio intact.
-        history = AssetList(
-            self._assets, first_date=first_date, last_date=last_date, ccy=ccy, inflation=hasattr(self, "inflation")
-        )
-        if history.assets_ror.empty:
-            raise ValueError("No common return observations in the selected date range.")
-        returns = self._calculate_returns(history.assets_ror)
-        self.__dict__.update(vars(history))
-        self.__dict__.pop("_dividend_padding", None)
-        self._clear_cache()
-        self.dcf.mc._clear_cf_cache()
-        self._ror = returns
-        self.dcf.mc.ror = returns
-        self._history_revision += 1
-
-    @make_asset_list.ListMaker.first_date.setter
-    def first_date(self, value: str | None) -> None:
-        self._reload_history(value, self._requested_last_date, self.currency)
-
-    @make_asset_list.ListMaker.last_date.setter
-    def last_date(self, value: str | None) -> None:
-        self._reload_history(self._requested_first_date, value, self.currency)
-
-    @make_asset_list.ListMaker.currency.setter
-    def currency(self, value: str) -> None:
-        self._reload_history(self._requested_first_date, self._requested_last_date, value)
-
-    ccy = currency
 
     @property
     def weights(self) -> list | tuple:
