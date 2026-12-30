@@ -507,20 +507,38 @@ def _vds_withdrawal_vector(
     return -withdrawal
 
 
-def _resample_slices(index: pd.PeriodIndex, pandas_frequency: str) -> list[tuple[int, int]]:
+def _continue_indexation(strategy: cf.IndexationStrategy, history: pd.PeriodIndex) -> None:
+    """Advance the temporary forecast strategy past the historical payments."""
+    if strategy.frequency == "month":
+        periods = len(history)
+    else:
+        # The first forecast group overlaps the last historical group.
+        groups = _resample_slices(history, strategy._pandas_frequency)
+        periods = len(groups) - 1
+        if strategy.frequency == "half-year":
+            strategy._period_anchor = history[groups[-1][0]]
+    strategy.amount *= (1 + strategy.indexation) ** (periods / strategy.periods_per_year)
+
+
+def _resample_slices(
+    index: pd.PeriodIndex, pandas_frequency: str, anchor: pd.Period | None = None
+) -> list[tuple[int, int]]:
     """Start/stop integer positions of the groups of `resample(rule, convention="start")`.
 
     One cheap resample on a marker Series replaces N identical per-path resamples
     and guarantees the exact same grouping as the per-path reference.
     """
     marker = pd.Series(np.zeros(len(index)), index=index)
+    if anchor is not None and anchor < index[0]:
+        # Preserve the backtest's starting quarter for 2Q without billing historical months.
+        marker.loc[anchor] = np.nan
     slices = []
     position = 0
     for _, group in marker.resample(pandas_frequency, convention="start"):
-        if group.shape[0] == 0:
-            continue
-        slices.append((position, position + group.shape[0]))
-        position += group.shape[0]
+        size = group.count() if anchor is not None else len(group)
+        if size:
+            slices.append((position, position + size))
+            position += size
     return slices
 
 
@@ -639,7 +657,8 @@ def _simulate_paths_mc(  # noqa: C901
     else:
         months_in_full_period = settings._MONTHS_PER_YEAR / cashflow_parameters.periods_per_year
         last_regular_cashflow: float | np.ndarray = 0.0
-        for n, (start, stop) in enumerate(_resample_slices(ror.index, cashflow_parameters._pandas_frequency)):
+        anchor = getattr(cashflow_parameters, "_period_anchor", None)
+        for n, (start, stop) in enumerate(_resample_slices(ror.index, cashflow_parameters._pandas_frequency, anchor)):
             start_balance = balance
             cash_flow[start:stop] = extra_cf[start:stop][:, None]
             if np.any(extra_cf[start:stop] != 0):

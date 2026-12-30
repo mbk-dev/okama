@@ -834,12 +834,7 @@ class PortfolioDCF:
                 self.cashflow_parameters = temp_cashflow
                 temp_cashflow.initial_investment = last_backtest_value
                 if temp_cashflow.NAME == "fixed_amount" and temp_cashflow.frequency != "none":
-                    history = self.parent.ror.index
-                    # Monthly payments advance immediately. Longer periods overlap at the last historical month.
-                    periods = len(history)
-                    if temp_cashflow.frequency != "month":
-                        periods = len(dcf_calculations._resample_slices(history, temp_cashflow._pandas_frequency)) - 1
-                    temp_cashflow.amount *= (1 + temp_cashflow.indexation) ** (periods / temp_cashflow.periods_per_year)
+                    dcf_calculations._continue_indexation(temp_cashflow, self.parent.ror.index)
                 s2 = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
                 for s in s2:
                     s2[s].plot(legend=None, ax=ax)
