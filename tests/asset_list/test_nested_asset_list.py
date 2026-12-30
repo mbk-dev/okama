@@ -1,10 +1,37 @@
 import pickle
 import re
+import zlib
 
+import numpy as np
 import pandas as pd
 import pytest
 
 import okama as ok
+from tests.helpers.factories import FakeAsset, FakeCurrencyAsset, make_period_index
+
+
+@pytest.fixture
+def equity_portfolio(monkeypatch: pytest.MonkeyPatch) -> ok.Portfolio:
+    """Keep the long equity histories local to these nested asset list cases."""
+    index = make_period_index(months=600, start="1976-01")
+    assets = {}
+    for symbol in ("EQ1.US", "EQ2.US", "EQ3.US", "EQ4.US"):
+        rng = np.random.default_rng(zlib.crc32(symbol.encode()))
+        returns = pd.Series(rng.normal(0.008, 0.045, size=len(index)), index=index, name=symbol)
+        assets[symbol] = FakeAsset(symbol, returns, currency="USD")
+
+    def resolve(
+        symbols: list[str | ok.Portfolio], first_date: str | None = None, last_date: str | None = None
+    ) -> dict[str, FakeAsset | ok.Portfolio]:
+        result = {}
+        for item in symbols:
+            asset = assets[item] if isinstance(item, str) else item
+            result[asset.symbol] = asset
+        return result
+
+    monkeypatch.setattr("okama.common.make_asset_list.ListMaker._get_asset_obj_dict", staticmethod(resolve))
+    monkeypatch.setattr("okama.common.make_asset_list.asset.Asset", FakeCurrencyAsset)
+    return ok.Portfolio(["EQ1.US", "EQ2.US"], weights=[0.7, 0.3], ccy="USD", inflation=False, symbol="eq.PF")
 
 
 def test_asset_list_rejects_stale_calculations_after_date_currency_and_deep_member_reload(
