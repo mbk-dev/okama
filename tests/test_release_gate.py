@@ -98,15 +98,18 @@ def test_execute_gate(release: dict, job: str, outcome: str) -> None:
     assert ("::pr=7 base=base head=head merge=merge" in result.stdout) is (outcome == "success")
 
 
-def test_legacy_checks_remain_on_development_prs(release: dict) -> None:
-    tests = workflow("development-transition.yml")
-    lint = workflow("ruff.yml")
-    for data in (tests, lint):
-        assert data["on"] == {
-            "pull_request": {"branches": ["dev"], "types": ["opened", "synchronize", "reopened", "edited"]}
-        }
-    for old, new in [(tests["jobs"]["tests"], "tests"), (lint["jobs"]["ruff-lint"], "lint")]:
-        assert old == {key: value for key, value in release["jobs"][new].items() if key != "needs"}
+def test_only_scan_runs_on_development_prs_and_no_workflow_runs_on_push() -> None:
+    directory = Path(__file__).resolve().parents[1] / ".github/workflows"
+    pr_workflows = set()
+    for path in directory.iterdir():
+        if path.suffix not in {".yml", ".yaml"}:
+            continue
+        triggers = workflow(path.name)["on"]
+        assert "push" not in triggers, path.name
+        assert "pull_request_target" not in triggers, path.name
+        if "pull_request" in triggers:
+            pr_workflows.add(path.name)
+    assert pr_workflows == {"security-audit.yml", "tests.yml"}
 
 
 def test_reuse_scheduled_audits(release: dict) -> None:

@@ -38,7 +38,7 @@ not committed for this library.
 
 Use `uv add <package>` for runtime dependencies and mirror their direct ranges
 in `requirements.txt`; use `uv add --group <group> <package>` for development
-dependencies. Run tests with `uv run pytest tests -q`.
+dependencies. Select tests as described below.
 
 ### Code style
 
@@ -95,7 +95,107 @@ installed and up to date (`pre-commit install && pre-commit autoupdate`).
 
 ### Testing
 
-Any contributions **must** be accompanied by unit tests (written with `pytest`). These are very simple to write. Just find the relevant test file (or create a new one), and write some `assert` statements. If you need a data presets please use [tests/conftests.py](tests/conftests.py) fixtures. Tests should cover core functionality, warnings/errors (check that they are raised as expected), and limiting behaviour or edge cases.
+Executable changes **must** be accompanied by unit tests (written with `pytest`). These are very simple to write. Just find the relevant test file (or create a new one), and write some `assert` statements. If you need a data presets please use [tests/conftest.py](tests/conftest.py) fixtures. Tests should cover core functionality, warnings/errors (check that they are raised as expected), and limiting behaviour or edge cases.
+
+### Development evidence
+
+Open a PR against `dev`, including for release preparation. Link each GitHub
+issue in the PR body. For executable changes reproduce the failure first,
+then run the affected tests, the entire affected file or module and nearby
+regressions chosen by risk. For example, run `uv run pytest tests/portfolio/dcf/test_irr.py -q`
+after changing IRR. Run both Ruff commands above. For documentation alone,
+record the relevant build, link or example checks. Explain omissions.
+
+In each issue, number requirements by their order in the DoD. Keep the
+scope and check plan in fenced JSON blocks as shown. Cover every requirement
+in each phase. The postdeploy plan describes future verification.
+
+````markdown
+## Definition of Done (DoD)
+
+```json
+{"repository":"mbk-dev/okama","base_ref":"dev"}
+```
+- [ ] IRR regression cases pass.
+
+## Author checks
+
+```json
+{"version":1,"checks":[
+  {"id":"irr","phase":"author","requirements":[1],"method":"pytest and both Ruff checks","target":"IRR module and repository","expected":"All pass"},
+  {"id":"verify","phase":"postdeploy","requirements":[1],"method":"Rerun IRR suite","target":"Integrated dev","expected":"All pass"}
+]}
+```
+````
+
+For agent-led work, the session model selects, writes, runs and evaluates
+the tests. It posts a new comment on each linked issue through the configured
+GitHub account. No human sign-off is needed. The account identifies the
+publisher. Independent review still requires three passing decisions.
+
+Use the actual PR number, full head SHA, current dev SHA from
+`gh api repos/mbk-dev/okama/git/ref/heads/dev --jq .object.sha`, all linked issue
+numbers as strings and one result per author check. Replace the illustrative
+values below with observed results. Reassess coverage whenever the base
+changes. Rerun affected checks after edits and refresh the report.
+
+````markdown
+Author-Results: 1
+```json
+{"version":1,"pr":123,"source_sha":"<head>","base_sha":"<base>","task_ids":["42"],
+ "criteria_digest":"<digest>","checks":[
+  {"id":"irr","outcome":"PASS","method":"uv run pytest tests/portfolio/dcf/test_irr.py -q && uv run ruff check . && uv run ruff format --check .","scope":["IRR module","repository lint and formatting"],"evidence":"All three commands exited 0","omissions":["Other portfolio tests"],"reason":"Only IRR changed"}
+ ]}
+```
+````
+
+Compute the digest with the parsed scope and plan above and an ordered
+list of requirement texts without checkbox prefixes.
+
+```python
+import hashlib
+import json
+
+
+def digest(value: dict) -> str:
+    data = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+scope_revision = digest({**scope, "requirements": requirements})
+criteria_digest = digest({"scope_revision": scope_revision, "criteria": plan})
+```
+
+Missing, stale, failed or skipped mandatory evidence blocks acceptance.
+Use `FAIL` or `SKIPPED` with a reason when applicable. The inspector reviews
+source and reported evidence without running PR code. Implementation against
+the DoD, test quality and completeness must each receive PASS. BLOCK or
+UNKNOWN stops acceptance. Shadow review is advisory.
+
+### Automatic merge into dev
+
+Keep a PR in draft while work is in progress. Automatic merge requires a
+branch in this repository with a verified workflow run. For a fork, open
+the contribution as usual. The maintainer session reviews the source before
+bringing the change onto a fresh project branch, preserving attribution and
+linking the original PR by its full GitHub URL. Reserve `#123` shorthand for
+issues because the inspector treats those references as tasks. The new PR
+needs its own evidence and checks.
+
+The delivery process automatically merges a ready PR into `dev` after Gitleaks and `ai-inspector/acceptance` pass
+for the reviewed head. It rechecks the evidence and current base, then requests
+a merge commit through branch protection. A conflict, a changed revision or
+stale evidence stops the merge. Update the PR and refresh the affected checks
+and report. If the merge result is uncertain, verify the PR and resulting
+commit before retrying. Automatic merging never targets `master`.
+
+Only this repository's `dev` can promote to `master` by PR. The Release gate
+validates the merge candidate across all supported Python versions, Ruff,
+pre-commit, Sphinx, notebooks, metadata, changelog, distributions, source
+audit and CodeQL. A separate `Promotion source` check verifies the current
+branches, merge parents, approved workflow files and latest successful
+`Release gate` attempt. Both checks must pass for the same candidate.
+Neither requires a model decision or publishes a package.
 
 ### Documentation
 
