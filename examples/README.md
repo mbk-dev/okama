@@ -12,6 +12,7 @@ Learn about portfolio properties and compare multiple portfolios with each other
 
 4. [investment portfolios with DCF](https://github.com/mbk-dev/okama/blob/master/examples/04%20investment%20portfolios%20with%20DCF.ipynb)
 Study portfolio strategies with cash flows, including withdrawals and contributions. Backtest the portfolio and forecast longevity with Monte Carlo simulation.
+In *Financial planning without a portfolio*, compare three monthly withdrawal rules over 30 years on the same simulated paths. This standalone example uses `annual=True` in okama 4.2.0 or later.
 
 5. [macroeconomics](https://github.com/mbk-dev/okama/blob/master/examples/05%20macroeconomics%20-%20inflation%20rates.ipynb)
 Analyze historical inflation, key rates, and other macroeconomic indicators.
@@ -30,6 +31,7 @@ Query the okama database for stocks, ETFs, mutual funds, indexes, currencies, an
 
 10. [forecasting](https://github.com/mbk-dev/okama/blob/master/examples/10%20forecasting.ipynb)
 Forecast portfolio performance with normal, lognormal, Student's t, and historical distributions.
+In *How wide is the range of ten-year outcomes?* compare monthly normal, lognormal and Student’s t returns using the same annual mean and volatility. This standalone example uses `annual=True` in okama 4.2.0 or later.
 
 11. [rebalancing portfolio](https://github.com/mbk-dev/okama/blob/master/examples/11%20rebalancing%20portfolio.ipynb)
 Compare calendar-based, threshold-based, and hybrid portfolio rebalancing strategies.
