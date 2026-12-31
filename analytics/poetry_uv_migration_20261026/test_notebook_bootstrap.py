@@ -37,4 +37,5 @@ def test_bootstrap_installs_only_in_colab(notebook: Path, colab: bool, monkeypat
 
     namespace = {"get_ipython": lambda: InstallerRecorder()}
     exec(transformer.transform_cell(source), namespace)
-    assert calls == ([("pip", "install --quiet -U okama")] if colab else [])
+    package = '"okama>=4.1.3"' if notebook.name == "13 custom assets.ipynb" else "okama"
+    assert calls == ([("pip", f"install --quiet -U {package}")] if colab else [])
