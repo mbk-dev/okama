@@ -13,18 +13,23 @@ from okama.portfolios.dcf import PortfolioDCF
 class PortfolioHistory(ListMaker):
     """Select portfolio history from loaded returns or reload it for new inputs."""
 
+    def _member_changed(self, member: ListMaker) -> None:
+        self._reload_history(self._requested_first_date, self._requested_last_date, self.currency)
+
     def _reload_history(self, first_date: str | None, last_date: str | None, ccy: str) -> None:
         # Load before replacing state so failed requests leave the portfolio intact.
         history = AssetList(
             self._assets, first_date=first_date, last_date=last_date, ccy=ccy, inflation=hasattr(self, "inflation")
         )
-        if history.assets_ror.empty:
+        returns = history.assets_ror
+        if returns.empty:
             raise ValueError("No common return observations in the selected date range.")
-        returns = self._calculate_returns(history.assets_ror)
+        returns = self._calculate_returns(returns)
         self.__dict__.update(vars(history))
         self.__dict__.pop("_dividend_padding", None)
         self._clear_cache()
         self.dcf.mc._clear_cf_cache()
+        self._history_revision += 1
         self._ror = returns
         self.dcf.mc.ror = returns
         if hasattr(self, "inflation"):
@@ -33,7 +38,6 @@ class PortfolioHistory(ListMaker):
             strategy = self.dcf.cashflow_parameters
             if hasattr(strategy, "_indexation_input") and strategy._indexation_input in (None, "inflation"):
                 strategy.indexation = strategy._indexation_input
-        self._history_revision += 1
 
     @ListMaker.first_date.setter
     def first_date(self, value: str | None) -> None:
@@ -75,6 +79,7 @@ class PortfolioHistory(ListMaker):
         custom = [item for item in self._assets if isinstance(item, CustomAsset)]
         if custom and inflation:
             self._check_custom_symbols(self._assets, custom, self.currency, inflation)
+        self._sync_member_history()
         result = copy(self)
         # Keep asset objects (including nested portfolios), but isolate mutable containers.
         result._assets = self._assets.copy()

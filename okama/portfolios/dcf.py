@@ -123,6 +123,8 @@ class PortfolioDCF:
     @property
     def discount_rate(self) -> float:
         """Annual effective discount rate for this DCF."""
+        if self.parent is not None:
+            self._require_portfolio()
         return self._discount_rate
 
     @discount_rate.setter
@@ -141,6 +143,8 @@ class PortfolioDCF:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
         self._discount_rate_input = discount_rate
+        if self.parent is not None:
+            self._history_revision = self.parent._history_revision
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
@@ -165,6 +169,8 @@ class PortfolioDCF:
         period: int = 1,
         mc_number: int = 100,
         seed: int | None = None,
+        *,
+        annual: bool = False,
     ) -> None:
         """
         Set the distribution, horizon and seed for the simulation.
@@ -178,19 +184,25 @@ class PortfolioDCF:
         distribution : {'norm', 'lognorm', 't'}, default 'norm'
             Monthly return distribution.
         distribution_parameters : tuple or None, default None
-            Monthly parameters as described in `MonteCarlo`.
+            Monthly parameters by default, as described in `MonteCarlo`.
         period : int, default 1
             Forecast horizon in years.
         mc_number : int, default 100
             Number of paths.
         seed : int or None, default None
             Random seed for reproducible draws.
+        annual : bool, default False
+            Supply complete annual simple return moments as (mean, risk)
+            for norm and lognorm or (df, mean, risk) for t. As in
+            `MonteCarlo`, risk is the standard deviation. The model stores
+            monthly parameters and continues to simulate monthly returns.
 
         Examples
         --------
         >>> pf = ok.Portfolio(first_date="2015-01", last_date="2024-10")
         >>> pf.dcf.set_mc_parameters(distribution="t", distribution_parameters=(3, None, None))
         """
+        distribution_parameters = mc_module._monthly_parameters(distribution, distribution_parameters, annual)
         if self.parent is None:
             self.mc._set_standalone_parameters(distribution, distribution_parameters, period, mc_number, seed)
             return
@@ -216,6 +228,11 @@ class PortfolioDCF:
     def _require_portfolio(self) -> core.Portfolio:
         if self.parent is None:
             raise ValueError("This operation requires a portfolio with historical data.")
+        self.parent._sync_member_history()
+        if self is not self.parent.dcf and getattr(self, "_history_revision", None) != self.parent._history_revision:
+            if hasattr(self.cashflow_parameters, "_indexation_input"):
+                self.cashflow_parameters._current_indexation()
+            self.discount_rate = self._discount_rate_input
         return self.parent
 
     def wealth_index(
@@ -605,6 +622,8 @@ class PortfolioDCF:
         )
         if type(parameters) in supported:
             parameters._refresh_schedules()
+        # Resolve history-dependent rates before capturing the strategy state.
+        rate = self.discount_rate
         version = self.mc._returns_state()
         state = None
         if version is not None and type(parameters) in supported:
@@ -616,7 +635,7 @@ class PortfolioDCF:
                     version,
                     type(parameters),
                     signature,
-                    self.discount_rate,
+                    rate,
                     (self.parent.first_date, self.parent.last_date) if self.parent is not None else None,
                 )
             except (TypeError, RecursionError):
@@ -629,7 +648,7 @@ class PortfolioDCF:
             return
         if state != self._mc_results_state or self._monte_carlo_wealth_fv.empty or self._monte_carlo_cash_flow_fv.empty:
             self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv = dcf_calculations._cashflow_outputs(
-                self.mc.monte_carlo_returns_ts, parameters, self.discount_rate, compact_flows=True
+                self.mc.monte_carlo_returns_ts, parameters, rate, compact_flows=True
             )
             self._mc_results_state = state
 
@@ -824,14 +843,9 @@ class PortfolioDCF:
             temp_cashflow = copy.copy(original_cashflow)
             try:
                 self.cashflow_parameters = temp_cashflow
-                self.cashflow_parameters.initial_investment = last_backtest_value
-                if self.cashflow_parameters.NAME == "fixed_amount":
-                    # calculate the cash flow size after backtesting period
-                    months = helpers.Date.get_difference_in_months(self.parent.last_date, self.parent.first_date).n
-                    years = months / settings._MONTHS_PER_YEAR
-                    if self.cashflow_parameters.frequency != "none":
-                        periods = years / settings.frequency_periods_per_year[self.cashflow_parameters.frequency]
-                        self.cashflow_parameters.amount *= (1.0 + self.cashflow_parameters.indexation) ** periods
+                temp_cashflow.initial_investment = last_backtest_value
+                if temp_cashflow.NAME == "fixed_amount" and temp_cashflow.frequency != "none":
+                    dcf_calculations._continue_indexation(temp_cashflow, self.parent.ror.index)
                 s2 = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
                 for s in s2:
                     s2[s].plot(legend=None, ax=ax)

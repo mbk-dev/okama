@@ -1380,6 +1380,7 @@ class EfficientFrontier(asset_list.AssetList):
         >>> ax.legend()
         >>> plt.show()
         """
+        self._sync_member_history()
         if self._ef_points.empty:
             self._get_ef_points()
         return self._ef_points
@@ -1496,6 +1497,7 @@ class EfficientFrontier(asset_list.AssetList):
         >>> ax.set_ylabel("Return (CAGR)")
         >>> plt.show()
         """
+        self._sync_member_history()
         if self._mdp_points.empty:
             target_cagrs = self._target_cagr_range_left
             rows_list = []  # Collect all rows to concatenate once at the end

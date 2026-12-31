@@ -1,6 +1,7 @@
 from __future__ import annotations  # noqa: I001
 
 import logging
+import math
 import re
 
 import pandas as pd
@@ -21,6 +22,33 @@ logger = logging.getLogger(__name__)
 
 def _current_month() -> pd.Period:
     return pd.Period.now("M")
+
+
+def _monthly_parameters(distribution: str, parameters: tuple | None, annual: bool) -> tuple | None:
+    """Convert explicit annual simple return moments once, before updating a model."""
+    if not isinstance(annual, bool):
+        raise TypeError("annual must be a bool.")
+    if not annual:
+        return parameters
+
+    values = validators.validate_annual_parameters(distribution, parameters)
+    mean, risk = values[-2:]
+    # For independent gross returns, E[G²] / E[G]² compounds over months.
+    # log1p and expm1 preserve small risks when the ratio is close to one.
+    months = settings._MONTHS_PER_YEAR
+    log_mean = math.log1p(mean) / months
+    relative_risk = risk / (1 + mean)
+    log_ratio = math.log1p(relative_risk * relative_risk) / months
+    if not math.isfinite(log_ratio) or (risk > 0 and log_ratio == 0):
+        raise ValueError("Annual risk is outside the supported range for monthly conversion.")
+    if distribution == "lognorm":
+        return math.sqrt(log_ratio), -1.0, math.exp(log_mean - log_ratio / 2)
+    monthly_mean = math.expm1(log_mean)
+    sigma = math.exp(log_mean) * math.sqrt(math.expm1(log_ratio))
+    if distribution == "t":
+        df = values[0]
+        return df, monthly_mean, sigma * math.sqrt((df - 2) / df)
+    return monthly_mean, sigma
 
 
 def _bootstrap_tail_statistics(samples: np.ndarray, alpha: float) -> tuple[np.ndarray, np.ndarray]:
@@ -166,7 +194,7 @@ class MonteCarlo:
     distribution : {'norm', 'lognorm', 't'}, default 'norm'
         Distribution of monthly returns.
     distribution_parameters : tuple or None, default None
-        Supply finite monthly parameters without a portfolio.
+        Supply finite monthly parameters without a portfolio when using the default annual=False.
 
         - 'norm' takes (mean, sigma) with nonnegative standard deviation.
         - 'lognorm' takes (shape, -1, scale) with positive shape and scale.
@@ -185,8 +213,22 @@ class MonteCarlo:
         First simulated month (``YYYY-MM``). Defaults to the current month
         at construction. A portfolio always uses its last month instead.
 
+    annual : bool, default False
+        With True, supply the mean and standard deviation of the one-year
+        simple return as decimals, (mean, risk) for norm and lognorm or
+        (df, mean, risk) for t. The mean must exceed -1. Risk must be
+        positive except that norm allows zero. All values are required.
+        Assuming independent months, the model matches the first two
+        compounded moments. The mean is not a target CAGR.
+        Conversion happens once. The distribution_parameters property
+        always reads and accepts monthly parameters. Draws remain monthly.
+
     Examples
     --------
+    >>> annual_mc = ok.MonteCarlo(distribution="lognorm", distribution_parameters=(0.07, 0.15), annual=True,
+    ...                          period=1, mc_number=3, seed=42)
+    >>> annual_mc.monte_carlo_returns_ts.shape
+    (12, 3)
     >>> mc = ok.MonteCarlo(distribution_parameters=(0.005, 0.03), period=1, mc_number=3, seed=42)
     >>> mc.monte_carlo_returns_ts.shape
     (12, 3)
@@ -206,7 +248,9 @@ class MonteCarlo:
         seed: int | None = None,
         *,
         start: str | None = None,
+        annual: bool = False,
     ) -> None:
+        distribution_parameters = _monthly_parameters(distribution, distribution_parameters, annual)
         self.parent = parent
         self._returns_revision = 0
         if parent is None:
@@ -228,6 +272,27 @@ class MonteCarlo:
             self._period = period
             self._mc_number = mc_number
             self._seed = seed
+            self._reset_draw()
+
+    @property
+    def ror(self) -> pd.Series | None:
+        self._sync_history()
+        return self.__dict__["ror"]
+
+    @ror.setter
+    def ror(self, value: pd.Series | None) -> None:
+        self.__dict__["ror"] = value
+        if self.parent is not None:
+            self._history_revision = self.parent.parent._history_revision
+
+    def _sync_history(self) -> None:
+        if self.parent is None:
+            return
+        portfolio = self.parent.parent
+        portfolio._sync_member_history()
+        # A separate simulation is not updated by the portfolio's own DCF.
+        if getattr(self, "_history_revision", None) != portfolio._history_revision:
+            self.ror = portfolio.ror
             self._reset_draw()
 
     def _set_standalone_parameters(
@@ -541,6 +606,7 @@ class MonteCarlo:
         >>> pf.dcf.mc.monte_carlo_returns_ts.shape
         (96, 5000)
         """
+        self._sync_history()
         if self._returns_ts_cache is None:
             self._returns_ts_cache = self._generate_returns_ts()
         return self._returns_ts_cache
