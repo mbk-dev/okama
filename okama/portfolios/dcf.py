@@ -230,7 +230,8 @@ class PortfolioDCF:
             raise ValueError("This operation requires a portfolio with historical data.")
         self.parent._sync_member_history()
         if self is not self.parent.dcf and getattr(self, "_history_revision", None) != self.parent._history_revision:
-            # Reapply the original rate input and invalidate this DCF's own results.
+            if hasattr(self.cashflow_parameters, "_indexation_input"):
+                self.cashflow_parameters._current_indexation()
             self.discount_rate = self._discount_rate_input
         return self.parent
 
@@ -621,6 +622,8 @@ class PortfolioDCF:
         )
         if type(parameters) in supported:
             parameters._refresh_schedules()
+        # Resolve history-dependent rates before capturing the strategy state.
+        rate = self.discount_rate
         version = self.mc._returns_state()
         state = None
         if version is not None and type(parameters) in supported:
@@ -632,7 +635,7 @@ class PortfolioDCF:
                     version,
                     type(parameters),
                     signature,
-                    self.discount_rate,
+                    rate,
                     (self.parent.first_date, self.parent.last_date) if self.parent is not None else None,
                 )
             except (TypeError, RecursionError):
@@ -645,7 +648,7 @@ class PortfolioDCF:
             return
         if state != self._mc_results_state or self._monte_carlo_wealth_fv.empty or self._monte_carlo_cash_flow_fv.empty:
             self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv = dcf_calculations._cashflow_outputs(
-                self.mc.monte_carlo_returns_ts, parameters, self.discount_rate, compact_flows=True
+                self.mc.monte_carlo_returns_ts, parameters, rate, compact_flows=True
             )
             self._mc_results_state = state
 

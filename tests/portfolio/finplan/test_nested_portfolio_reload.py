@@ -547,3 +547,26 @@ def test_separate_dcf_refreshes_cached_wealth_and_discount(
     assert len(refreshed) < len(original)
     assert_frame_equal(refreshed, fresh.dcf.wealth_index(discounting="pv"))
     assert dcf.discount_rate == approx(fresh.dcf.discount_rate)
+
+
+@pytest.mark.parametrize("indexation", [None, "inflation", 0.04])
+def test_separate_dcf_reuses_reindexed_forecast(
+    member: ok.Portfolio, inflation_requests: list[str], indexation: str | float | None
+) -> None:
+    def forecast() -> ok.PortfolioDCF:
+        outer = _outer(member, inflation=True)
+        dcf = ok.PortfolioDCF(parent=outer)
+        dcf.cashflow_parameters = ok.IndexationStrategy(outer, frequency="month", amount=100.0, indexation=indexation)
+        dcf.set_mc_parameters(period=2, mc_number=3, seed=7)
+        return dcf
+
+    dcf = forecast()
+    original = dcf.monte_carlo_wealth()
+    member.first_date = "2010-01"
+    fresh = forecast()
+    wealth = dcf.monte_carlo_wealth()
+    assert not wealth.equals(original)
+    assert_frame_equal(wealth, fresh.monte_carlo_wealth())
+    cached = dcf._monte_carlo_wealth_fv
+    assert_frame_equal(dcf.monte_carlo_cash_flow("fv"), fresh.monte_carlo_cash_flow("fv"))
+    assert dcf._monte_carlo_wealth_fv is cached
