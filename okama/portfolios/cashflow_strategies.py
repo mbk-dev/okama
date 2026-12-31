@@ -168,9 +168,17 @@ class CashFlow:
                 indexation = settings.DEFAULT_DISCOUNT_RATE
         else:
             validators.validate_real("indexation", indexation)
+        self._indexation_revision = getattr(self.portfolio, "_history_revision", None)
         self._indexation_input = requested
         self._indexation = indexation
         self._clear_cf_cache()
+
+    def _current_indexation(self) -> float:
+        if hasattr(self.portfolio, "inflation") and self._indexation_input in (None, "inflation"):
+            self.portfolio._sync_member_history()
+            if getattr(self, "_indexation_revision", None) != self.portfolio._history_revision:
+                self._set_indexation(self._indexation_input)
+        return self._indexation
 
     def _clear_cf_cache(self):
         if hasattr(self.parent, "dcf"):
@@ -294,7 +302,7 @@ class IndexationStrategy(CashFlow):
         float
             Cash flow indexation rate.
         """
-        return self._indexation
+        return self._current_indexation()
 
     @indexation.setter
     def indexation(self, indexation: str | float | None) -> None:
@@ -711,7 +719,7 @@ class VanguardDynamicSpending(PercentageStrategy):
         float
             Indexation rate.
         """
-        return self._indexation
+        return self._current_indexation()
 
     @indexation.setter
     def indexation(self, indexation: str | float | None) -> None:
