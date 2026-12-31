@@ -555,3 +555,60 @@ def test_switching_inflation_refreshes_nested_history_before_copy(
     pd.testing.assert_frame_equal(draw, fresh.dcf.mc.monte_carlo_returns_ts)
     assert adjusted.dcf.mc.monte_carlo_returns_ts is draw
     assert not hasattr(outer, "inflation")
+
+
+@pytest.mark.parametrize("change", ["first_date", "currency"])
+@pytest.mark.parametrize("first_read", ["ror", "monte_carlo_returns_ts"])
+def test_separate_mc_refreshes_its_own_cached_history(
+    equity_portfolio: ok.Portfolio,
+    _finplan_offline_assets: dict[str, pd.PeriodIndex],
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    first_read: str,
+) -> None:
+    _install_offline_fx(monkeypatch, _finplan_offline_assets["index"])
+    outer = ok.Portfolio([equity_portfolio, "EQ3.US"], inflation=False, symbol="outer.PF")
+    mc = ok.MonteCarlo(parent=outer.dcf, period=1, mc_number=3, seed=7)
+    old_draw = mc.monte_carlo_returns_ts
+    assert mc.monte_carlo_returns_ts is old_draw
+    if change == "first_date":
+        equity_portfolio.first_date = "2010-01"
+    else:
+        equity_portfolio.currency = "EUR"
+
+    first = getattr(mc, first_read)
+    fresh = ok.Portfolio([equity_portfolio, "EQ3.US"], inflation=False, symbol="outer.PF")
+    expected = ok.MonteCarlo(parent=fresh.dcf, period=1, mc_number=3, seed=7)
+    if first_read == "ror":
+        pd.testing.assert_series_equal(first, fresh.ror)
+    else:
+        pd.testing.assert_frame_equal(first, expected.monte_carlo_returns_ts)
+    pd.testing.assert_series_equal(mc.ror, fresh.ror)
+    draw = mc.monte_carlo_returns_ts
+    assert not draw.equals(old_draw)
+    pd.testing.assert_frame_equal(draw, expected.monte_carlo_returns_ts)
+    assert mc.monte_carlo_returns_ts is draw
+
+
+@pytest.mark.parametrize("rate", [None, 0.06])
+@pytest.mark.parametrize("rate_first", [False, True])
+def test_separate_dcf_refreshes_cached_wealth_and_discount(
+    rate: float | None,
+    rate_first: bool,
+    equity_portfolio: ok.Portfolio,
+    _finplan_offline_assets: dict[str, pd.PeriodIndex],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_offline_inflation(monkeypatch, _finplan_offline_assets["index"])
+    outer = ok.Portfolio([equity_portfolio, "EQ3.US"], inflation=True, symbol="outer.PF")
+    dcf = ok.PortfolioDCF(parent=outer, discount_rate=rate)
+    original = dcf.wealth_index(discounting="pv")
+    equity_portfolio.first_date = "2010-01"
+    fresh = ok.Portfolio([equity_portfolio, "EQ3.US"], inflation=True, symbol="outer.PF")
+    fresh.dcf.discount_rate = rate
+    if rate_first:
+        assert dcf.discount_rate == pytest.approx(fresh.dcf.discount_rate)
+    refreshed = dcf.wealth_index(discounting="pv")
+    assert len(refreshed) < len(original)
+    pd.testing.assert_frame_equal(refreshed, fresh.dcf.wealth_index(discounting="pv"))
+    assert dcf.discount_rate == pytest.approx(fresh.dcf.discount_rate)

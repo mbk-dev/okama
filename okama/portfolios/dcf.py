@@ -124,7 +124,7 @@ class PortfolioDCF:
     def discount_rate(self) -> float:
         """Annual effective discount rate for this DCF."""
         if self.parent is not None:
-            self.parent._sync_member_history()
+            self._require_portfolio()
         return self._discount_rate
 
     @discount_rate.setter
@@ -143,6 +143,8 @@ class PortfolioDCF:
             validators.validate_real("discount rate", discount_rate)
             self._discount_rate = discount_rate
         self._discount_rate_input = discount_rate
+        if self.parent is not None:
+            self._history_revision = self.parent._history_revision
 
     @property
     def cashflow_parameters(self) -> cf.CashFlow | None:
@@ -227,6 +229,9 @@ class PortfolioDCF:
         if self.parent is None:
             raise ValueError("This operation requires a portfolio with historical data.")
         self.parent._sync_member_history()
+        if self is not self.parent.dcf and getattr(self, "_history_revision", None) != self.parent._history_revision:
+            # Reapply the original rate input and invalidate this DCF's own results.
+            self.discount_rate = self._discount_rate_input
         return self.parent
 
     def wealth_index(
