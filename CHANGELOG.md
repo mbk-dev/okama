@@ -27,6 +27,10 @@ keeps forecasts aligned with the history they follow.
   fixed payments from the historical schedule. Half-year payments retain
   their calendar across the boundary. Forecast balances can change because
   payments now reflect indexation already earned during the backtest.
+- `Portfolio` refreshes returns, prices, dividends and holdings when a nested
+  portfolio changes its dates or currency. `PortfolioDCF`, `MonteCarlo` and
+  `FinPlan` refresh dependent forecasts and inferred rates. Explicit discount
+  and indexation rates are preserved. Unchanged histories reuse cached draws.
 - `AssetList`, `EfficientFrontier` and `EfficientFrontierSingle` raise
   `ValueError` when a nested portfolio reload makes their history or cached
   results stale. Rebuild the affected object after changing the member's
