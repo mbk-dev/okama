@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-31
+
+okama 4.2.0 accepts annual return assumptions for monthly simulations and
+keeps forecasts aligned with the history they follow.
+
+### Added
+
+- `MonteCarlo` and `PortfolioDCF.set_mc_parameters()` accept `annual=True`.
+  Supply the mean and standard deviation of the one-year simple return as
+  decimals. Use `(0.07, 0.15)` for normal or lognormal returns and
+  `(8, 0.07, 0.15)` for Student's t with eight degrees of freedom.
+  The conversion accounts for compounding across independent months.
+  Annual inputs must be complete, including when a portfolio is available.
+
+### Fixed
+
+- `PortfolioDCF.plot_forecast_monte_carlo(backtest=True)` continues indexed
+  fixed payments from the historical schedule. Half-year payments retain
+  their calendar across the boundary. Forecast balances can change because
+  payments now reflect indexation already earned during the backtest.
+- `Portfolio` refreshes returns, prices, dividends and holdings when a nested
+  portfolio changes its dates or currency. `PortfolioDCF`, `MonteCarlo` and
+  `FinPlan` refresh dependent forecasts and inferred rates. Explicit discount
+  and indexation rates are preserved. Unchanged histories reuse cached draws.
+- `AssetList`, `EfficientFrontier` and `EfficientFrontierSingle` raise
+  `ValueError` when a nested portfolio reload makes their history or cached
+  results stale. Rebuild the affected object after changing the member's
+  dates or currency.
+
+### Documentation
+
+- [Forecasting](https://github.com/mbk-dev/okama/blob/v4.2.0/examples/10%20forecasting.ipynb)
+  compares three distributions using the same annual assumptions.
+  [Investment portfolios with DCF](https://github.com/mbk-dev/okama/blob/v4.2.0/examples/04%20investment%20portfolios%20with%20DCF.ipynb)
+  compares three withdrawal rules on shared paths. Both examples run without
+  historical market data.
+- [Custom assets](https://github.com/mbk-dev/okama/blob/v4.2.0/examples/13%20custom%20assets.ipynb)
+  covers imports, corporate actions, portfolios and optimization. The
+  quickstart and portfolio guides link to the notebook.
+
+**Upgrading from 4.1.3.** Monthly inputs remain the default. Stored
+`distribution_parameters` and simulated returns are always monthly. Omit
+`annual=True` when reusing stored parameters. The annual mean input describes
+the arithmetic mean of one-year returns, which can differ from CAGR.
+
 ## [4.1.3] - 2026-12-30
 
 okama 4.1.3 lets you reuse a loaded portfolio when changing inflation settings,
