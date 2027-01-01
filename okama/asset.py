@@ -1,15 +1,22 @@
 import warnings
+from collections.abc import Callable, Generator, Iterator
+from typing import TypeVar
 
+from joblib import Parallel, delayed
 import pandas as pd
 import numpy as np
 from requests import HTTPError
 
 from okama import settings
 from okama.api import data_queries, namespaces
-from okama.api.request_scope import data_request_scope
+from okama.api.api_methods import API
+from okama.api.request_scope import _bind_request_scope, _get_request_scope, data_request_scope
 from okama.common import validators
 from okama.common.error import IncompleteTotalReturnWarning, MissingDistributionsWarning, ShortPeriodLengthError
 from okama.common.helpers import helpers
+
+
+_History = TypeVar("_History", str, pd.Series)
 
 
 class Asset:
@@ -36,7 +43,16 @@ class Asset:
         symbol: str = settings.default_ticker,
         first_date: str | pd.Timestamp | None = None,
         last_date: str | pd.Timestamp | None = None,
-    ):
+    ) -> None:
+        self._set_returns(self._request_history(symbol, first_date, last_date, data_queries.QueryData.get_ror))
+
+    def _request_history(
+        self,
+        symbol: str,
+        first_date: str | pd.Timestamp | None,
+        last_date: str | pd.Timestamp | None,
+        get_ror: Callable[..., _History],
+    ) -> _History:
         if symbol is None or len(str(symbol).strip()) == 0:
             raise ValueError("Symbol can not be empty")
         self._symbol = str(symbol).strip()
@@ -45,7 +61,7 @@ class Asset:
         self._first_date = first_date
         self._last_date = last_date
         try:
-            self.ror: pd.Series = data_queries.QueryData.get_ror(
+            return get_ror(
                 symbol,
                 first_date=first_date if first_date else "1913-01-01",
                 last_date=last_date if last_date else "2100-01-01",
@@ -56,6 +72,9 @@ class Asset:
             if error.args[1:2] == (404,):
                 raise ShortPeriodLengthError(f"No monthly returns for {self.symbol}.") from error
             raise
+
+    def _set_returns(self, history: pd.Series) -> None:
+        self.ror = history
         if self.ror.empty:
             raise ShortPeriodLengthError(f"No monthly returns for {self.symbol}.")
         self._set_first_last_dates()
@@ -340,3 +359,34 @@ class Asset:
         if self.exchange == "PIF":
             return data_queries.QueryData.get_nav(self.symbol)
         return np.nan
+
+
+def _load_symbols(symbols: list[str], first_date: str | None, last_date: str | None) -> Generator[Asset, None, None]:
+    """Fetch concurrently in request order, then finish each asset with its own monthly history."""
+    scope = _get_request_scope()
+
+    def fetch(symbol: str) -> tuple[Asset, str] | Exception:
+        with _bind_request_scope(scope):
+            item = Asset.__new__(Asset)
+            try:
+                return item, item._request_history(symbol, first_date, last_date, API.get_ror)
+            except Exception as error:
+                # A later transport failure must not mask an earlier CSV or validation error.
+                return error
+
+    def finish(responses: list[tuple[Asset, str]]) -> Iterator[Asset]:
+        histories = data_queries.QueryData._monthly_histories([text for _, text in responses])
+        for (item, _), history in zip(responses, histories, strict=True):
+            item._set_returns(history)
+            yield item
+
+    with Parallel(n_jobs=-1, backend="threading") as pool:
+        # Limit pending raw responses, reusing the same worker pool across windows.
+        for start in range(0, len(symbols), 16):
+            responses = pool(delayed(fetch)(symbol) for symbol in symbols[start : start + 16])
+            for index, response in enumerate(responses):
+                if isinstance(response, Exception):
+                    yield from finish(responses[:index])
+                    raise response
+            yield from finish(responses)
+            del responses

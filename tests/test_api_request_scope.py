@@ -8,10 +8,13 @@ from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 import pytest
 import requests
+from joblib import Parallel
+from pytest_mock import MockerFixture
 
 import okama as ok
 from okama.api.api_methods import API
 from okama.api.data_queries import QueryData
+from okama.common.error import ShortPeriodLengthError
 
 
 @pytest.fixture()
@@ -377,3 +380,122 @@ def test_monthly_data_shares_one_session_per_calculation(
     assert len(calls) >= 2
     assert len({call["session"] for call in calls}) == 1
     assert close.call_count == 1
+
+
+@pytest.mark.parametrize("symbols", [["C.US", "A.US", "B.US"], [f"A{i}.US" for i in range(33)]])
+def test_symbol_list_batches_returns_without_extra_requests(
+    transport: tuple, mocker: MockerFixture, symbols: list[str]
+) -> None:
+    calls, factory, close = transport
+    reader = mocker.spy(pd, "read_csv")
+    assets = ok.AssetList(symbols, first_date="2010-01", last_date="2012-12", inflation=False)
+    assert list(assets.asset_obj_dict) == symbols
+    assert factory.call_count == close.call_count
+    returns = [call for call in calls if "/ts/ror/" in call["url"]]
+    assert sorted(call["url"].split("/")[-1] for call in returns) == [*sorted(symbols), "USD.FX"]
+    assert len(calls) == 2 * len(returns)
+    for call in returns:
+        assert call["params"] == {"first_date": "2010-01", "last_date": "2012-12", "period": "M"}
+    assert reader.call_count < 1 + len(symbols)  # Currency plus the member histories.
+    for item in assets:
+        pd.testing.assert_series_equal(item.ror, ok.Asset(item.symbol).ror, check_exact=True)
+
+
+@pytest.mark.parametrize(
+    "history",
+    [
+        "Date,B.US\n2010-01-01,0.1111111111111111\n2010-02-01,-1.11e-17\n2010-04-01,0.02",
+        'Date,B.US\n2010-01-01,"0.01"\n2010-02-01,-0.01\n2010-03-01,0.02\n',
+        "Date,B.US\n2010-01-01,999999999999999999\n2010-02-01,-0\n2010-03-01,0.02\n",
+        "Date,B.US\n",
+        "",
+        'Date,B.US\n2010-01-01,"0.01\n',
+        "Date,B.US\n2010-02-31,0.01\n2010-03-01,0.03\n2010-04-01,0.04\n",
+    ],
+)
+def test_symbol_list_matches_independent_histories(
+    transport: tuple, monkeypatch: pytest.MonkeyPatch, history: str
+) -> None:
+    original = API.get_ror
+
+    def get(symbol: str, **kwargs: object) -> str:
+        return history if symbol == "B.US" else original(symbol=symbol, **kwargs)
+
+    monkeypatch.setattr(API, "get_ror", staticmethod(get))
+    symbols = ["C.US", "B.US", "A.US"]
+    try:
+        expected = [ok.Asset(symbol).ror for symbol in symbols]
+    except (ValueError, AttributeError, ShortPeriodLengthError) as error:
+        with pytest.raises(type(error)) as caught:
+            ok.AssetList(symbols, inflation=False)
+        assert caught.value.args == error.args
+    else:
+        assets = ok.AssetList(symbols, inflation=False)
+        for item, series in zip(assets, expected, strict=True):
+            pd.testing.assert_series_equal(item.ror, series, check_exact=True)
+
+
+def test_later_malformed_history_does_not_mask_empty_asset(transport: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = API.get_ror
+
+    def get(symbol: str, **kwargs: object) -> str:
+        if symbol == "A.US":
+            return "Date,A.US\n"
+        if symbol == "B.US":
+            return 'Date,B.US\n2010-01-01,"0.01\n'
+        return original(symbol=symbol, **kwargs)
+
+    monkeypatch.setattr(API, "get_ror", staticmethod(get))
+    with pytest.raises(ShortPeriodLengthError, match=r"No monthly returns for A\.US"):
+        ok.AssetList(["A.US", "B.US"], inflation=False)
+
+
+def test_later_http_failure_does_not_mask_empty_history(transport: tuple, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOKY_MAX_CPU_COUNT", "1")
+    original = API.get_ror
+
+    def get(symbol: str, **kwargs: object) -> str:
+        if symbol == "A.US":
+            return "Date,A.US\n"
+        if symbol == "B.US":
+            raise requests.HTTPError("B.US", 500)
+        return original(symbol=symbol, **kwargs)
+
+    monkeypatch.setattr(API, "get_ror", staticmethod(get))
+    with pytest.raises(ShortPeriodLengthError, match=r"No monthly returns for A\.US"):
+        ok.AssetList(["A.US", "B.US"], inflation=False)
+
+
+def test_short_history_releases_pool_before_traceback(
+    transport: tuple, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
+) -> None:
+    original = API.get_ror
+
+    def get(symbol: str, **kwargs: object) -> str:
+        if symbol == "A.US":
+            return "Date,A.US\n2010-01-01,0.01\n2010-02-01,0.03\n"
+        return original(symbol=symbol, **kwargs)
+
+    monkeypatch.setattr(API, "get_ror", staticmethod(get))
+    close = mocker.spy(Parallel, "__exit__")
+    with pytest.raises(ShortPeriodLengthError, match=r"A\.US period length is 2") as caught:
+        ok.AssetList(["A.US", "B.US"], inflation=False)
+    assert caught.traceback
+    assert close.call_count == 1
+
+
+def test_symbol_list_propagates_fetch_error_after_valid_history(
+    transport: tuple, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = API.get_ror
+    failure = requests.HTTPError("B.US", 500)
+
+    def get(symbol: str, **kwargs: object) -> str:
+        if symbol == "B.US":
+            raise failure
+        return original(symbol=symbol, **kwargs)
+
+    monkeypatch.setattr(API, "get_ror", staticmethod(get))
+    with pytest.raises(requests.HTTPError) as caught:
+        ok.AssetList(["A.US", "B.US"], inflation=False)
+    assert caught.value is failure

@@ -73,11 +73,12 @@ def workflow() -> dict[str, Any]:
     }
 
 
-def offline_transport() -> Any:
-    index = pd.date_range("2005-01-01", periods=252, freq="MS")
-    data = np.random.default_rng(127).normal(0.005, 0.03, (252, 3))
-    payloads = {s: pd.Series(data[:, i], index=index, name=s).to_csv() for i, s in enumerate(SYMBOLS)}
-    payloads["USD.FX"] = pd.Series(0.0, index=index, name="USD.FX").to_csv()
+def offline_transport(payloads: dict[str, str] | None = None) -> Any:
+    if payloads is None:
+        index = pd.date_range("2005-01-01", periods=252, freq="MS")
+        data = np.random.default_rng(127).normal(0.005, 0.03, (252, 3))
+        payloads = {s: pd.Series(data[:, i], index=index, name=s).to_csv() for i, s in enumerate(SYMBOLS)}
+        payloads["USD.FX"] = pd.Series(0.0, index=index, name="USD.FX").to_csv()
 
     def get(session, url, **kwargs):
         symbol = url.rsplit("/", 1)[-1]
