@@ -256,9 +256,7 @@ class EfficientFrontier(asset_list.AssetList):
         """Reuse a single prepared snapshot; never scan the frame inside trial callbacks."""
         ror = self.assets_ror
         values = ror.to_numpy(copy=False)
-        # Wide fragmented pandas blocks reduce differently after consolidation.
-        # Two-asset sums have only one addition and retain the original order.
-        # Use public memory-sharing checks, without depending on pandas internals.
+        # Consolidation can change the reduction order for more than two assets.
         shared = not ror.empty and np.shares_memory(values, ror.iloc[:, 0].to_numpy(copy=False))
         configuration = (*self._optimizer_settings(), values.strides, shared)
         previous = getattr(self, "_optimizer_input", None)
@@ -273,9 +271,10 @@ class EfficientFrontier(asset_list.AssetList):
         self._clear_cache()
         snapshot = ror.copy(deep=True)
         self._optimizer_input = (configuration, snapshot)
-        # Custom frontier classes can supply different calculation semantics.
-        if type(self) is EfficientFrontier and (shared or ror.shape[1] == 2):
-            self._prepared_ror = Rebalance(period=self.rebalancing_strategy.period)._prepare_ef_data(ror)
+        period = self.rebalancing_strategy.period
+        preserve_blocks = not shared and period == "year" and ror.shape[1] in (3, 4)
+        if type(self) is EfficientFrontier and (shared or ror.shape[1] == 2 or preserve_blocks):
+            self._prepared_ror = Rebalance(period=period)._prepare_ef_data(ror, preserve_blocks=preserve_blocks)
 
     @_optimizer_scope
     def _get_portfolio_ror_ts(self, weights: np.ndarray) -> pd.Series:

@@ -48,6 +48,7 @@ class _PreparedRebalance:
     period_ids: np.ndarray
     period_ends: np.ndarray | None
     first_returns: np.ndarray
+    growth_frame: pd.DataFrame | None = None
 
     def return_ror_single(self, weights: np.ndarray, first_return: float) -> np.ndarray | None:
         """Preserve scalar EF arithmetic, including off-constraint SLSQP trials."""
@@ -59,7 +60,11 @@ class _PreparedRebalance:
             if self.period_ends is None:
                 wealth = (self.growth * (weights * 1000)).sum(axis=1)
             else:
-                local = (self.growth * weights).sum(axis=1)
+                if self.growth_frame is None:
+                    local = (self.growth * weights).sum(axis=1)
+                else:
+                    # Preserve pandas' fragmented row sums, including off-constraint trials.
+                    local = (weights * self.growth_frame).sum(axis=1).to_numpy()
                 multipliers = np.r_[1.0, local[self.period_ends[:-1]]].cumprod()
                 wealth = 1000 * multipliers[self.period_ids] * local
             if not np.isfinite(wealth).all() or np.any(wealth <= 0):
@@ -561,7 +566,7 @@ class Rebalance:
         portfolio_ror = portfolio_ror.loc[portfolio_ror.index >= ror.index[0]]
         return portfolio_ror
 
-    def _prepare_ef_data(self, ror: pd.DataFrame) -> _PreparedRebalance | None:
+    def _prepare_ef_data(self, ror: pd.DataFrame, *, preserve_blocks: bool = False) -> _PreparedRebalance | None:
         """Prepare the existing EF grouping once, retaining scalar fallback for unusual histories."""
         if (
             type(self) is not Rebalance
@@ -581,17 +586,18 @@ class Rebalance:
             return None
         with np.errstate(over="ignore", invalid="ignore"):
             if self.period == "none":
-                growth = (1 + ror).cumprod().to_numpy()
+                growth_frame = (1 + ror).cumprod()
                 ids, ends = np.empty(0, dtype=np.intp), None
             else:
                 grouper = pd.Grouper(freq=self._pandas_frequency_grouper, convention="start")
                 period_ids = ror.groupby(grouper).ngroup()
-                growth = (1 + ror).groupby(period_ids).cumprod().to_numpy()
+                growth_frame = (1 + ror).groupby(period_ids).cumprod()
                 ids = period_ids.to_numpy(dtype=np.intp)
                 ends = np.r_[np.flatnonzero(np.diff(ids)), len(ids) - 1]
+        growth = growth_frame.to_numpy()
         if not np.isfinite(growth).all() or np.any(growth <= 0):
             return None
-        return _PreparedRebalance(growth, ids, ends, values[0].copy())
+        return _PreparedRebalance(growth, ids, ends, values[0].copy(), growth_frame if preserve_blocks else None)
 
     def wealth_ts_ef(self, weights: list, ror: pd.DataFrame) -> pd.Series:
         """
