@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from io import StringIO
 import json
 import re
@@ -27,6 +28,10 @@ class QueryData:
 
     @staticmethod
     def csv_to_series(csv_input: str, period: str) -> pd.Series:
+        return QueryData._read_history(csv_input, period, "c" if _NUMERIC_HISTORY.fullmatch(csv_input) else "python")
+
+    @staticmethod
+    def _read_history(csv_input: str, period: str, engine: str) -> pd.Series:
         ts = pd.read_csv(
             StringIO(csv_input),
             delimiter=",",
@@ -35,12 +40,57 @@ class QueryData:
             dayfirst=False,
             date_format="mixed",
             dtype={1: np.float64},
-            engine="c" if _NUMERIC_HISTORY.fullmatch(csv_input) else "python",
+            engine=engine,
         )
         if not ts.empty:
             ts.index = ts.index.to_period(period.upper())
             ts = ts.squeeze("columns")
         return ts
+
+    @staticmethod
+    def _monthly_histories(payloads: list[str]) -> Iterator[pd.Series]:
+        """Keep each combined parser input to at most eight 32 KiB ASCII histories."""
+        for start in range(0, len(payloads), 8):
+            yield from QueryData._monthly_batch(payloads[start : start + 8])
+
+    @staticmethod
+    def _monthly_batch(payloads: list[str]) -> Iterator[pd.Series]:
+        """Parse a bounded group of plain returns, preserving each history's own dates."""
+
+        def independent() -> Iterator[pd.Series]:
+            # Validate each asset before parsing the next potentially malformed response.
+            return (QueryData.csv_to_series(text, "M") for text in payloads)
+
+        if len(payloads) < 2:
+            return independent()
+        bodies = []
+        labels = []
+        for text in payloads:
+            if len(text) > 32 * 1024 or not text.isascii() or not _NUMERIC_HISTORY.fullmatch(text):
+                return independent()
+            header, body = text.split("\n", 1)
+            date, name = header.rstrip("\r").split(",")
+            # Leave pandas' header normalization (e.g. duplicate names) to the original reader.
+            if date not in ("Date", "") or name == date or not re.fullmatch(r"[\w.-]+", name):
+                return independent()
+            bodies.append(body if body.endswith("\n") else body + "\n")
+            labels.append((date or None, name))
+
+        try:
+            combined = QueryData._read_history("Date,value\n" + "".join(bodies), "M", "c")
+        except (AttributeError, ValueError, OverflowError):
+            # A syntactically numeric response can still have an invalid date or exponent.
+            return independent()
+        result = []
+        start = 0
+        for body, (date, name) in zip(bodies, labels, strict=True):
+            end = start + body.count("\n")
+            history = combined.iloc[start:end].copy()
+            history.index.name = date
+            history.name = name
+            result.append(history)
+            start = end
+        return iter(result)
 
     @staticmethod
     def get_macro_ts(

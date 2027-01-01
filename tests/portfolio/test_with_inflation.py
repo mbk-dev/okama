@@ -46,6 +46,10 @@ def histories(monkeypatch: pytest.MonkeyPatch) -> dict[str, pd.Series]:
     ) -> pd.Series:
         return data[symbol].loc[first_date:last_date].copy()
 
+    def csv_history(symbol: str, **kwargs: object) -> str:
+        return QueryData.get_ror(symbol, **kwargs).to_timestamp().to_csv()
+
+    monkeypatch.setattr("okama.api.api_methods.API.get_ror", staticmethod(csv_history))
     monkeypatch.setattr("okama.api.namespaces.get_assets_namespaces", lambda: ["US", "FX"])
     monkeypatch.setattr(QueryData, "get_symbol_info", staticmethod(info))
     monkeypatch.setattr(QueryData, "get_ror", staticmethod(series))
