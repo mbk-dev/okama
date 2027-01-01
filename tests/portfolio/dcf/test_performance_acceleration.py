@@ -432,25 +432,25 @@ def test_wide_depletion_needs_only_one_output_and_bounded_scratch(dcf: ok.Portfo
 
 
 @pytest.mark.parametrize("paths", [4, 2048])
-@pytest.mark.parametrize("percentage", [False, True])
+@pytest.mark.parametrize("kind", ["index", "percentage", "cwd", "vds"])
 @pytest.mark.parametrize("cash_first", [False, True])
 def test_public_depletion_pair_matches_scalar_paths(
-    dcf: ok.PortfolioDCF, paths: int, percentage: bool, cash_first: bool
+    dcf: ok.PortfolioDCF, paths: int, kind: str, cash_first: bool
 ) -> None:
-    strategy = strategy_for(dcf.parent, "percentage" if percentage else "index", "month")
+    strategy = strategy_for(dcf.parent, kind, "year" if kind == "vds" else "month")
     dcf.set_mc_parameters(period=1, mc_number=paths, seed=127)
     sample = dcf.mc.monte_carlo_returns_ts.iloc[:, :4].copy()
     sample.iloc[:] = 0.0
     # First-month and later depletion followed by a rebound, a survivor and a missing return.
     sample.iloc[0, 0] = sample.iloc[2, 1] = -1.1
     sample.iloc[1, 0] = sample.iloc[3, 1] = -3.0
-    sample.iloc[2, 3] = np.nan
+    # Within an annual period the scalar reference skips NaNs, unlike the MC engine.
+    sample.iloc[-1 if kind == "vds" else 2, 3] = np.nan
     raw = sample.apply(ref.get_wealth_indexes_fv_with_cashflow, args=(None, None, strategy, "monte_carlo"))
     flows = sample.apply(ref.get_cash_flow_fv, args=(None, strategy, "monte_carlo"))
     draws = dcf.mc.monte_carlo_returns_ts
     draws.iloc[:] = np.tile(sample.to_numpy(), (1, paths // 4))
     draws.columns = pd.RangeIndex(10, 10 + paths, name="scenario")
-    original = draws.copy()
     for masked, discount in [(True, "fv"), (False, "fv"), (True, "pv"), (False, "pv")]:
         expected_w, expected_c = raw.copy(), flows.copy()
         if masked:
@@ -465,20 +465,63 @@ def test_public_depletion_pair_matches_scalar_paths(
         else:
             wealth = dcf.monte_carlo_wealth(discount, not masked)
             cash = dcf.monte_carlo_cash_flow(discount, masked)
-        assert not np.shares_memory(wealth.to_numpy(), cash.to_numpy())
         for result, expected in [(wealth, expected_w), (cash, expected_c)]:
-            assert not np.shares_memory(result.to_numpy(), draws.to_numpy())
             if discount == "pv":
                 expected = expected.div((1 + dcf.discount_rate) ** (np.arange(len(expected)) / 12), axis=0)
             frame = pd.DataFrame(
                 np.tile(expected.to_numpy(), (1, paths // 4)), index=expected.index, columns=draws.columns
             )
             pd.testing.assert_frame_equal(result, frame, rtol=1e-12, atol=1e-10)
-            result.iat[0, 0] = -999.0
-    pd.testing.assert_frame_equal(draws, original)
-    draws.iat[0, 2] = -1.0
-    assert dcf.monte_carlo_cash_flow("fv").iat[0, 2] == 0
-    assert dcf.monte_carlo_wealth("fv", False).iat[1, 2] == 0
+
+
+@pytest.mark.parametrize("paths", [4, 2048])
+def test_vds_missing_return_does_not_trigger_depletion(dcf: ok.PortfolioDCF, paths: int) -> None:
+    strategy_for(dcf.parent, "vds", "year")
+    dcf.set_mc_parameters(period=1, mc_number=paths, seed=127)
+    draws = dcf.mc.monte_carlo_returns_ts
+    draws.iloc[:] = 0.0
+    draws.iloc[2, 3] = np.nan
+    # The existing annual MC kernel propagates NaN through the rest of this period.
+    wealth = dcf.monte_carlo_wealth("fv", False)
+    assert wealth.iloc[3:, 3].isna().all()
+    cash = dcf.monte_carlo_cash_flow("fv")
+    pd.testing.assert_series_equal(cash.iloc[:, 3], cash.iloc[:, 0], check_names=False, check_exact=True)
+    assert cash.iat[-1, 3] < 0
+
+
+@pytest.mark.parametrize("paths", [128, 1024, 8192])
+@pytest.mark.parametrize("kind", ["index", "percentage"])
+def test_masked_outputs_own_storage_independent_of_draws_and_cache(dcf: ok.PortfolioDCF, paths: int, kind: str) -> None:
+    strategy_for(dcf.parent, kind, "month")
+    dcf.set_mc_parameters(period=1, mc_number=paths, seed=127)
+    draws = dcf.mc.monte_carlo_returns_ts
+    original = draws.copy()
+    wealth = dcf.monte_carlo_wealth("fv", False)
+    cash = dcf.monte_carlo_cash_flow("fv")
+    expected_w, expected_c = wealth.copy(), cash.copy()
+    assert not np.shares_memory(wealth.to_numpy(), cash.to_numpy())
+    for result in (wealth, cash):
+        assert not np.shares_memory(result.to_numpy(), draws.to_numpy())
+        result.iloc[:, :] = -999
+    pd.testing.assert_frame_equal(draws, original, check_exact=True)
+    pd.testing.assert_frame_equal(dcf.monte_carlo_wealth("fv", False), expected_w, check_exact=True)
+    pd.testing.assert_frame_equal(dcf.monte_carlo_cash_flow("fv"), expected_c, check_exact=True)
+
+
+@pytest.mark.parametrize("paths", [128, 1023, 1024, 8192])
+@pytest.mark.parametrize("cash_first", [False, True])
+def test_draw_edit_refreshes_both_depletion_masks(dcf: ok.PortfolioDCF, paths: int, cash_first: bool) -> None:
+    dcf.set_mc_parameters(period=1, mc_number=paths, seed=127)
+    draws = dcf.mc.monte_carlo_returns_ts
+    draws.iloc[:, 2] = 0.0
+    for first_return, expected_w, expected_c in [(0.0, 9950, -50), (-1.0, 0, 0), (0.0, 9950, -50)]:
+        draws.iat[0, 2] = first_return
+        if cash_first:
+            assert dcf.monte_carlo_cash_flow("fv").iat[0, 2] == expected_c
+            assert dcf.monte_carlo_wealth("fv", False).iat[1, 2] == expected_w
+        else:
+            assert dcf.monte_carlo_wealth("fv", False).iat[1, 2] == expected_w
+            assert dcf.monte_carlo_cash_flow("fv").iat[0, 2] == expected_c
 
 
 @pytest.mark.parametrize("paths", [5, 2048])
