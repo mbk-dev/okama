@@ -4,6 +4,7 @@ import numpy as np
 from scipy.optimize import minimize
 from okama.common.helpers import helpers
 from okama.frontier.single_period import EfficientFrontierSingle
+from tests.helpers.gmv_reference import covariance_risk
 
 
 class ScalarOptimizer(EfficientFrontierSingle):
@@ -57,7 +58,7 @@ class ScalarOptimizer(EfficientFrontierSingle):
         def of_arithmetic_mean(w):
             # Sharpe ratio
             mean_return_monthly = helpers.Frame.get_portfolio_mean_return(w, assets_ror)
-            risk_monthly = helpers.Frame.get_portfolio_risk(w, assets_ror)
+            risk_monthly = covariance_risk(w, assets_ror)
             of_arithmetic_mean.rate_of_return = helpers.Float.annualize_return(mean_return_monthly)
             of_arithmetic_mean.risk = helpers.Float.annualize_risk(risk_monthly, mean_return_monthly)
             return -(of_arithmetic_mean.rate_of_return - rf_return) / of_arithmetic_mean.risk
@@ -159,7 +160,7 @@ class ScalarOptimizer(EfficientFrontierSingle):
             },  # 1e-06 is not enough to optimize monthly returns
         )
         if weights.success:
-            portfolio_risk = helpers.Frame.get_portfolio_risk(weights.x, ror)
+            portfolio_risk = covariance_risk(weights.x, ror)
             if option.lower() == "max":
                 optimized_return = -weights.fun
             else:
@@ -229,7 +230,7 @@ class ScalarOptimizer(EfficientFrontierSingle):
         init_guess = np.repeat(1 / n, n)  # initial weights
 
         def objective_function(w):
-            return helpers.Frame.get_portfolio_risk(w, ror)
+            return covariance_risk(w, ror)
 
         # construct the constraints
         weights_sum_to_1 = {"type": "eq", "fun": lambda weights: np.sum(weights) - 1}
