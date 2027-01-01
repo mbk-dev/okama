@@ -403,10 +403,27 @@ class Frame:
         """
         Compute the standard deviation of return for monthly rebalanced portfolio.
         """
-        # cls.weights_sum_is_one(weights)
         if isinstance(assets_ror, pd.Series):  # required for a single asset portfolio
             return assets_ror.std()
         weights = np.array(weights)
+        if (
+            isinstance(assets_ror, pd.DataFrame)
+            and len(assets_ror) > 1
+            and weights.shape == (assets_ror.shape[1],)
+            and weights.dtype == np.float64
+            and weights.size
+            and weights.min() >= 0
+            and weights.max() <= 1
+        ):
+            values = assets_ror.to_numpy()
+            if values.dtype == np.float64:
+                # Both reductions propagate NaN. Keep pairwise covariance for incomplete histories.
+                scale = max(-values.min(), values.max())
+                if scale <= 1:
+                    risk = float(np.std(values @ weights, ddof=1))
+                    # Retain covariance rounding for near hedges below 1% of the input scale.
+                    if risk > 0.01 * scale:
+                        return risk
         covmat = assets_ror.cov()
         return math.sqrt(weights.T @ covmat @ weights)
 

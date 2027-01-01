@@ -38,7 +38,7 @@ def test_optimizer_statistics_do_not_repeat_per_evaluation(frontiers, mocker, me
     else:
         point = call_optimizer(frontier, method)
     assert point
-    assert cov.call_count == (0 if method == "tangency/cagr" else 1)
+    assert cov.call_count == (0 if method in {"tangency/cagr", "return/max", "return/min"} else 1)
     assert mean.call_count <= (2 if method == "minimize_risk" else 1)
 
 
