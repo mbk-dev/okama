@@ -1,6 +1,7 @@
 from typing import Any  # noqa: I001
 from abc import ABC, abstractmethod
 from collections import Counter
+from contextlib import closing
 from types import SimpleNamespace
 from functools import cached_property
 import warnings
@@ -13,6 +14,7 @@ from matplotlib.axes import Axes
 
 from okama import macro, asset, settings
 from okama.api.data_queries import QueryData
+from okama.asset import Asset as _StandardAsset
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
 from okama.custom_asset import CustomAsset
@@ -325,11 +327,7 @@ class ListMaker(ABC):
             raise ShortPeriodLengthError(f"{item.symbol} period length is {count}. It should be at least 3 months.")
 
     @staticmethod
-    def _get_asset_obj_dict(
-        ls: list,
-        first_date: str | None = None,
-        last_date: str | None = None,
-    ) -> dict[str, Any]:
+    def _get_asset_obj_dict(ls: list, first_date: str | None = None, last_date: str | None = None) -> dict[str, Any]:
         """Load symbols and validate ready assets, preserving input order by symbol."""
 
         def load(item: Any) -> Any:
@@ -338,8 +336,10 @@ class ListMaker(ABC):
             ListMaker._validate_asset_history(item)
             return item
 
-        # Only batches containing symbols benefit from concurrent I/O.
-        if len(ls) > 1 and any(not hasattr(item, "symbol") for item in ls):
+        if asset.Asset is _StandardAsset and len(ls) > 1 and all(isinstance(item, str) for item in ls):
+            with closing(asset._load_symbols(ls, first_date, last_date)) as members:
+                return {item.symbol: load(item) for item in members}
+        elif len(ls) > 1 and any(not hasattr(item, "symbol") for item in ls):
             scope = _get_request_scope()
 
             def scoped_load(item: Any) -> Any:
