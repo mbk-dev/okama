@@ -1,9 +1,17 @@
 """Original GMV properties from b33ca12; independent of Git history at test time."""
 
+import math
+
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 from okama.common.helpers import helpers
+
+
+def covariance_risk(weights: list | np.ndarray, assets_ror: pd.DataFrame) -> float:
+    """Keep the original DataFrame objective independent of the one-off risk helper."""
+    weights = np.array(weights)
+    return math.sqrt(weights.T @ assets_ror.cov() @ weights)
 
 
 class ScalarGMV:
@@ -39,7 +47,7 @@ class ScalarGMV:
         # construct the constraints
         weights_sum_to_1 = {"type": "eq", "fun": lambda weights: np.sum(weights) - 1}
         weights = minimize(
-            helpers.Frame.get_portfolio_risk,
+            covariance_risk,
             init_guess,
             args=(self.assets_ror,),
             method="SLSQP",
@@ -78,7 +86,7 @@ class ScalarGMV:
 
         # Set the objective function
         def objective_function(w: np.ndarray) -> float:
-            risk = helpers.Frame.get_portfolio_risk(w, self.assets_ror)
+            risk = covariance_risk(w, self.assets_ror)
             mean_return = helpers.Frame.get_portfolio_mean_return(w, self.assets_ror)
             return helpers.Float.annualize_risk(risk=risk, mean_return=mean_return)
 
@@ -122,7 +130,7 @@ class ScalarGMV:
         (0.01024946425526032, 0.0036740056018316597)
         """
         return (
-            helpers.Frame.get_portfolio_risk(self.gmv_monthly_weights, self.assets_ror),
+            covariance_risk(self.gmv_monthly_weights, self.assets_ror),
             helpers.Frame.get_portfolio_mean_return(self.gmv_monthly_weights, self.assets_ror),
         )
 
