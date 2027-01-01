@@ -14,6 +14,7 @@ from matplotlib.axes import Axes
 
 from okama import macro, asset, settings
 from okama.api.data_queries import QueryData
+from okama.asset import Asset as _StandardAsset
 from okama.api.request_scope import data_request_scope, _bind_request_scope, _get_request_scope
 from okama.common import validators
 from okama.custom_asset import CustomAsset
@@ -335,7 +336,7 @@ class ListMaker(ABC):
             ListMaker._validate_asset_history(item)
             return item
 
-        if len(ls) > 1 and all(isinstance(item, str) for item in ls):
+        if asset.Asset is _StandardAsset and len(ls) > 1 and all(isinstance(item, str) for item in ls):
             with closing(asset._load_symbols(ls, first_date, last_date)) as members:
                 return {item.symbol: load(item) for item in members}
         elif len(ls) > 1 and any(not hasattr(item, "symbol") for item in ls):
