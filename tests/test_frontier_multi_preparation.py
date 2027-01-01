@@ -9,6 +9,7 @@ from pytest_mock import MockerFixture
 from scipy.optimize import OptimizeResult
 
 import okama as ok
+from analytics.benchmark_calendar_batching import Currency, returns_frame as study_returns
 from okama.common.error import ShortPeriodLengthError
 from okama.common.helpers import helpers
 from okama.frontier.errors import FrontierSolverError, InsufficientFrontierHistoryError
@@ -241,7 +242,7 @@ def test_subclass_keeps_scalar_trial_evaluation(frontiers, mocker) -> None:
 
 
 @pytest.mark.parametrize("period", ["none", "month", "quarter", "half-year", "year"])
-@pytest.mark.parametrize("assets", [2, 3])
+@pytest.mark.parametrize("assets", [2, 3, 5])
 def test_fragmented_history_preserves_scalar_arithmetic_after_layout_change(
     frontiers, mocker, period: str, assets: int
 ) -> None:
@@ -257,11 +258,70 @@ def test_fragmented_history_preserves_scalar_arithmetic_after_layout_change(
         [FakeAsset(name, frame[name]) for name in frame], rebalancing_strategy=ok.Rebalance(period=period)
     )
     current._assets_ror = frame.copy(deep=True)
-    weights = np.array([0.2 + 1.49e-8, 0.8] if assets == 2 else [0.2 + 1.49e-8, 0.3, 0.5])
+    weights = np.array({2: [0.2, 0.8], 3: [0.2, 0.3, 0.5], 5: [0.2] * 5}[assets])
+    weights[0] += 1.49e-8
     current._get_portfolio_ror_ts(weights)
     scalar = mocker.spy(ok.Rebalance, "return_ror_ts_ef")
     current._assets_ror = frame
     expected = ScalarCalendarRebalance(period=period).return_ror_ts_ef(weights, frame)
     actual = current._get_portfolio_ror_ts(weights)
     pd.testing.assert_series_equal(actual, expected, check_exact=True)
-    assert scalar.call_count == (0 if assets == 2 else 1)
+    assert scalar.call_count == (0 if assets == 2 or (assets == 3 and period == "year") else 1)
+
+
+@pytest.mark.parametrize(
+    "months, assets, layout",
+    [(252, 3, "fragmented"), (600, 4, "fragmented"), (252, 3, "contiguous"), (252, 3, "near_collinear")],
+)
+def test_annual_frontier_prepares_once_and_matches_scalar_solve(
+    mocker: MockerFixture, months: int, assets: int, layout: str
+) -> None:
+    mocker.patch("okama.common.make_asset_list.asset.Asset", Currency)
+    mocker.patch("okama.settings.resolve_n_jobs", return_value=1)
+    frame = study_returns(months, assets)
+    if layout == "near_collinear":
+        frame.iloc[:, 1] = frame.iloc[:, 0] + 1e-8 * frame.iloc[:, 1]
+    objects = [FakeAsset(name, frame[name]) for name in frame]
+    current = ok.EfficientFrontier(objects, inflation=False, n_points=12, rebalancing_strategy=ok.Rebalance())
+    reference = ScalarMultiOptimizer(objects, inflation=False, n_points=12, rebalancing_strategy=ok.Rebalance())
+    if layout != "contiguous":
+        for column in frame:
+            frame[column] = frame[column].copy()
+    assert np.shares_memory(frame.to_numpy(copy=False), frame.iloc[:, 0].to_numpy(copy=False)) == (
+        layout == "contiguous"
+    )
+    current._assets_ror = reference._assets_ror = frame
+    prepare = mocker.spy(ok.Rebalance, "_prepare_ef_data")
+    groups = mocker.spy(pd.DataFrame, "groupby")
+    actual = current.ef_points
+    assert prepare.call_count == 1
+    assert groups.call_count == 2
+    mocker.stop(groups)
+    expected = reference.ef_points
+    pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+    np.testing.assert_array_equal(np.stack(actual["Weights"]), np.stack(expected["Weights"]))
+    np.testing.assert_array_equal(actual["iterations"], expected["iterations"])
+
+
+@pytest.mark.parametrize("change", ["returns", "order", "dates", "period"])
+def test_fragmented_annual_trial_refreshes_on_input_change(mocker: MockerFixture, change: str) -> None:
+    mocker.patch("okama.common.make_asset_list.asset.Asset", Currency)
+    frame = study_returns(48, 3)
+    current = ok.EfficientFrontier(
+        [FakeAsset(name, frame[name]) for name in frame], rebalancing_strategy=ok.Rebalance()
+    )
+    weights = np.array([0.2, 0.3, 0.5])
+    before = current._get_portfolio_ror_ts(weights)
+    if change == "returns":
+        current.assets_ror.iloc[3, 0] += 0.07
+    elif change == "order":
+        current._assets_ror = current.assets_ror.iloc[:, ::-1]
+    elif change == "dates":
+        current.assets_ror.index = current.assets_ror.index + 1
+    else:
+        current.rebalancing_strategy.period = "quarter"
+    expected = ScalarCalendarRebalance(period=current.rebalancing_strategy.period).return_ror_ts_ef(
+        weights, current.assets_ror
+    )
+    assert not before.equals(expected)
+    pd.testing.assert_series_equal(current._get_portfolio_ror_ts(weights), expected, check_exact=True)
