@@ -26,13 +26,13 @@ BASELINE = "bcd877421262d107b7b35a9a771498802dc39c0b"
 SOURCES = ("okama/portfolios/dcf_calculations.py", "okama/portfolios/dcf.py", "okama/portfolios/mc.py")
 
 
-def baseline_modules() -> types.ModuleType:
+def baseline_modules(revision: str = BASELINE) -> types.ModuleType:
     """Execute exact baseline source, with its own MC and numerical module bindings."""
     modules = {}
     for name in ("dcf_calculations", "mc", "dcf"):
         module = types.ModuleType(f"_dcf_perf_baseline_{name}")
         sys.modules[module.__name__] = module
-        source = subprocess.check_output(["git", "show", f"{BASELINE}:okama/portfolios/{name}.py"], text=True)
+        source = subprocess.check_output(["git", "show", f"{revision}:okama/portfolios/{name}.py"], text=True)
         exec(compile(source, f"baseline/{name}.py", "exec"), module.__dict__)
         modules[name] = module
     modules["dcf"].mc = modules["mc"]

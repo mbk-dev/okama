@@ -761,16 +761,15 @@ class PortfolioDCF:
         if self.cashflow_parameters is None:
             raise AttributeError("'cashflow_parameters' is not defined.")
         self._ensure_monte_carlo_outputs()
-        if self._monte_carlo_cash_flow_fv.empty:
-            return_ts = self.mc.monte_carlo_returns_ts
-            self._monte_carlo_cash_flow_fv = dcf_calculations.get_cash_flow_fv_mc(
-                return_ts, self.cashflow_parameters, self.discount_rate
+        wealth, cash = self._monte_carlo_wealth_fv, self._monte_carlo_cash_flow_fv
+        if cash.empty:
+            wealth, cash = dcf_calculations.get_monte_carlo_cashflow_outputs(
+                self.mc.monte_carlo_returns_ts, self.cashflow_parameters, self.discount_rate
             )
-        mc_cash_flow_fv = self._monte_carlo_cash_flow_fv.copy()
         if remove_if_wealth_index_negative:
-            mc_wealth_index = self.monte_carlo_wealth(discounting="fv", include_negative_values=False)
-            condition = mc_wealth_index == 0
-            mc_cash_flow_fv[condition] = 0
+            mc_cash_flow_fv = dcf_calculations._mask_depleted_paths(wealth, cash)
+        else:
+            mc_cash_flow_fv = cash.copy()
         if discounting.lower() == "fv":
             return mc_cash_flow_fv
         elif discounting.lower() == "pv":
