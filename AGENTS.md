@@ -23,6 +23,11 @@ Rules for this repo:
 - After GREEN, run the affected file/module and adjacent regression cases selected by risk with `uv run pytest tests/<path> -q`. Resolve warnings and errors.
 - Skip TDD for executable changes only at the user's explicit request. For notebooks, test changed library logic. For comments, docstrings or documentation alone, record applicable validation instead of running pytest.
 
+### Integration tests and performance evidence
+- For changes spanning components, add an integration test from the public entry point to the final result. For API-backed workflows, run it against a real okama-API instance through HTTP, parsing and assembly. Record the endpoint, parameters and outcome. If unavailable, report the gap and leave integration verification pending.
+- For repeatable offline tests, replay actual response bytes at the HTTP boundary. Preserve headers, date formats, precision and missing values. Check fixtures against the current API when the contract changes. Synthetic examples alone are insufficient.
+- For optimizations, assert that representative inputs take the fast path and produce equivalent results. The test must fail on silent fallback. Test valid fallback cases separately. Benchmark the public call before and after on comparable inputs and report isolated timings separately.
+
 ## Post-change checklist
 1) Follow [development evidence](CONTRIBUTING.md#development-evidence) for every PR into dev, including release preparation.
 2) The session model selects, runs and evaluates tests and posts the issue report through the configured account without human sign-off. Reassess coverage against the live dev SHA and rerun affected checks after edits.

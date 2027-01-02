@@ -1,5 +1,7 @@
 # Calculation performance work
 
+Planned work: [Data loading across okama and okama-API](https://github.com/mbk-dev/okama/blob/dev/docs/superpowers/plans/2027-01-02-data-loading.md) covers integration tests, batch requests, transport formats and caching.
+
 These reports describe implementation stages for issue 127 and the follow-up performance audit. Each report states its own measurement protocol, tested source digests and limitations; timings from different stages are separate experiments. Individual reports record the local delivery status at their measurement date. Integration targets the `dev` branch. Historical measurements used Poetry/Python 3.11; the current `dev` environment uses uv, so reproduction commands should use `uv run` after syncing the required groups. Different dependency versions can change timings.
 
 - [Library workflow inventory and follow-up measurements](library-wave.md): offline baseline for issue 174.
