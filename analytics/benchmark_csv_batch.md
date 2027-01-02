@@ -1,5 +1,12 @@
 # Offline monthly returns batching
 
+**Scope of the results.** The benchmark generates CSV with a `Date` header
+and full dates such as `2020-01-01`. In the [monthly API reproduction](https://github.com/mbk-dev/okama/issues/323)
+on 2027-01-02, SPY.US and BND.US returned `date` and `2020-01` for January.
+At `cc33f9c` those responses bypassed the grouped parser. The timings below
+apply to the generated inputs only. They do not establish a speedup for
+these live requests, even when the returned Series match exactly.
+
 For [issue 316](https://github.com/mbk-dev/okama/issues/316), the caller is
 `ListMaker._get_asset_obj_dict` when constructing an `AssetList` from multiple
 symbols. Single assets, ready objects, mixed lists and the base currency keep
